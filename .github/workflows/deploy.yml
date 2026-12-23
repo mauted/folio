@@ -41,3 +41,29 @@ jobs:
           curl -fsS http://127.0.0.1:8100/library/index.json | python3 -c 'import sys, json, collections; b = json.load(sys.stdin)["books"]; print(len(b), "books", dict(collections.Counter(x["shelf"] for x in b)))'
           curl -fsS http://127.0.0.1:8100/sw.js | grep -m1 "const VERSION"
           curl -fsS -o /dev/null http://127.0.0.1:8100/
+
+      - name: Count page flips
+        # After a change to how books are read, the first scan rereads every book; this waits for it (up to 10 minutes)
+        # and prints counts only, never titles, since the repo is public. It never fails the deploy.
+        run: |
+          for i in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:8100/library/index.json > /tmp/folio-index.json || true
+            left=$(python3 -c 'import json; print(sum(1 for b in json.load(open("/tmp/folio-index.json"))["books"] if "flip" not in b))')
+            [ "$left" = 0 ] && break
+            echo "$left books still to read"; sleep 10
+          done
+          python3 - <<'PY'
+          import json, collections, hashlib, re
+          books = json.load(open('/tmp/folio-index.json'))['books']
+          papers = {}
+          for b in books:
+              papers.setdefault(b['id'].split('.')[0], b)
+          flips = collections.Counter((b['shelf'], b.get('flip', 'unread')) for b in papers.values())
+          print('::notice title=flips::' + ', '.join(f'{s} flip {f}: {n}' for (s, f), n in sorted(flips.items(), key=str)))
+          # one book asked about, found by the hashes of two words of its title and author
+          want = {'7a2f85497548f3db88542025e6f75908b8716c12', 'cf876fe77d3fe13835a49cec7296665552b9d224'}
+          for b in papers.values():
+              words = {hashlib.sha1(w.encode()).hexdigest() for w in re.findall(r'[a-z]+', (b['title'] + ' ' + b['author']).lower())}
+              if want <= words:
+                  print(f"::notice title=asked-about book::{b['shelf']}, {b.get('pages')} pages, flip {b.get('flip', 'unread')}")
+          PY
