@@ -93,6 +93,11 @@ class App {
     this.metas = [];
     this.sort = ORDERS.some((o) => o.key === pref('sort', 'added')) ? pref('sort', 'added') : 'added';
     this.group = GROUPS.some((g) => g.key === pref('group', 'none')) ? pref('group', 'none') : 'none';
+    try {
+      this.folders = JSON.parse(pref('folders', '{}')) || {}; // shelf id → the folder it is open at
+    } catch {
+      this.folders = {};
+    }
     this.reverse = pref('reverse', '0') === '1';
     this.plank = pref('plank', 'none');
     this.shelves = loadShelves();
@@ -406,7 +411,7 @@ class App {
 
   /** Stand the books on the shelf as the current grouping and order say. */
   arrange(selectId = null, { animate = false } = {}) {
-    const L = arrangeLayout(this.metas, { group: this.group, order: this.sort, reverse: this.reverse, shelves: this.shelves, marks: this.marks });
+    const L = arrangeLayout(this.metas, { group: this.group, order: this.sort, reverse: this.reverse, shelves: this.shelves, marks: this.marks, folders: this.folders });
     this.shelf.setLayout(L, selectId, { animate });
     this.titles.set(this.shelf.entries.map((e) => e.meta));
     this.ui.setSortLabel(this.arrangeLabel());
@@ -645,7 +650,31 @@ class App {
 
   onRowChange(row) {
     this.titles.set(row.entries.map((e) => e.meta));
-    this.ui.setShelfName && this.ui.setShelfName(this.shelf.mode === 'case' ? row.label : null);
+    const where = row.folder ? [row.label, ...row.folder.split(' / ')].join(' › ') : row.label;
+    this.ui.setShelfName && this.ui.setShelfName(this.shelf.mode === 'case' ? where : null, row);
+  }
+
+  /** Open one of a shelf's folders ("" for the shelf itself): the shelf then holds what is inside it. */
+  openFolder(shelfId, path) {
+    if (!shelfId) return;
+    if (path) this.folders[shelfId] = path;
+    else delete this.folders[shelfId];
+    setPref('folders', JSON.stringify(this.folders));
+    this.arrange(null, { animate: true });
+    const ri = this.shelf.rows.findIndex((r) => r.shelfId === shelfId);
+    if (ri >= 0) {
+      if (ri !== this.shelf.r) this.shelf.goToRow(ri);
+      this.onRowChange(this.shelf.rows[ri]);
+    }
+    this.invalidate();
+  }
+
+  /** Up one folder on the shelf you are looking at. False: it is at the shelf itself already. */
+  folderUp() {
+    const row = this.shelf.mode === 'case' && this.shelf.rows[this.shelf.r];
+    if (!row || !row.folder) return false;
+    this.openFolder(row.shelfId, row.folder.split(' / ').slice(0, -1).join(' / '));
+    return true;
   }
 
   sortedMetas() {
@@ -1192,17 +1221,20 @@ class App {
     if (put.size) await store.putBooks([...put]);
     for (const m of gone) await store.deleteBook(m.id);
     const added = [...put].filter((m) => !this.metas.includes(m)).length;
-    if (!put.size && !gone.length) return;
+    const first = !pref('library.met', '');
+    if (!put.size && !gone.length && !first) return;
     this.metas = await store.listBooks();
     for (const m of renewed) {
       const e = this.shelf.all.get(m.id);
       if (e) e.stale = true; // (a new model for it when the shelf next stands)
     }
-    if (added && this.group !== 'shelves') {
+    if ((added || first) && this.group !== 'shelves') {
+      // the library's shelves and folders, the first time this device meets it (after that, as you arrange it)
       this.group = 'shelves';
       setPref('group', this.group);
       this.ui.setSortLabel(this.arrangeLabel());
     }
+    setPref('library.met', '1');
     if (this.reader.isOpen) this.libraryDirty = true;
     else await this.loadLibrary(this.currentMeta() && this.currentMeta().id);
     if (added) this.ui.toast(`${added} book${added === 1 ? '' : 's'} from your library`, 3200);
@@ -1439,15 +1471,16 @@ class App {
       return;
     }
     if (e.type === 'pointercancel') return;
-    // tap / click on the shelf: the face-out book opens; a spine is brought forward first; a section's label
-    // brings that section; a shelf's name plate opens the shelf's settings
+    // tap / click on the shelf: the face-out book opens; a spine is brought forward first; a folder's label opens
+    // it (another section's brings that section); a shelf's name plate opens the shelf's settings
     // a flag on the face-out book: the first tap raises it, a second opens the book there
     const fh = this.shelf.pickFlag(e.clientX, e.clientY);
     if (fh) return void this.flagTap(fh, 'shelf');
     this.clearPeek();
     const hit = this.shelf.pick(this.ndc(e.clientX, e.clientY));
     if (!hit) return;
-    if (hit.tab) return void this.shelf.select(hit.tab.section.from);
+    // a folder's label opens it
+    if (hit.tab) return void (hit.tab.row.shelfId && hit.tab.section.label ? this.openFolder(hit.tab.row.shelfId, hit.tab.section.path) : this.shelf.select(hit.tab.section.from));
     if (hit.plate) return void this.ui.openShelfPanel(hit.plate.row);
     if (hit.entry.row !== this.shelf.r) {
       // a book on another shelf of the bookcase: go there
@@ -1521,6 +1554,7 @@ class App {
     if (e.key === 'Escape') {
       if (this.ui.escape()) return;
       if (this.peek) return this.clearPeek();
+      if (!this.reader.isOpen && this.folderUp()) return; // (up a folder)
     }
     if (e.key === '/' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f')) {
       if (this.metas.length) this.ui.openSearch();
@@ -1685,9 +1719,22 @@ app.init().catch((err) => {
 
 // Offline support. Service workers need a secure context (https:// or localhost); add ?dev to the URL
 // while editing the app so a cached copy never shadows your changes.
+// A new version (a new sw.js: the library service stamps it whenever the app's files change) is looked for each time
+// Folio comes back to the front, and taken as soon as it is safe: at once on the shelf, else when the book closes.
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  if (!new URLSearchParams(location.search).has('dev')) navigator.serviceWorker.register('sw.js').catch(() => {});
-  else
+  if (!new URLSearchParams(location.search).has('dev')) {
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker
+      .register('sw.js')
+      .then((reg) => document.addEventListener('visibilitychange', () => !document.hidden && reg.update().catch(() => {})))
+      .catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!had) return; // (the first install: the page is that version already)
+      const renew = () => (app.saveNow(), location.reload());
+      if (!app.reader.isOpen) return renew();
+      const wait = setInterval(() => !app.reader.isOpen && (clearInterval(wait), renew()), 2000);
+    });
+  } else
     // ?dev: let go of a worker registered on an earlier visit, so its cache can't serve old files
     navigator.serviceWorker
       .getRegistrations()

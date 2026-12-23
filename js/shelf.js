@@ -25,6 +25,12 @@ const FACE_PULL = 5; // face-out book comes forward this much
 const SPINE_GAP = 0.36;
 const FACE_GAP = 0.7;
 const SECTION_GAP = 2.6; // between sections of a row
+
+/** A book put down under a folder's label: where it was if that is inside the folder already, else the folder. */
+function sectionAfter(was, folder) {
+  was = was || '';
+  return was === folder || (folder && was.startsWith(folder + ' / ')) ? was : folder;
+}
 const S = SHELF_SCALE;
 export const BASE_Y = -9.35; // the plank's top: books stand on it
 export const ROW_SPACING = 24.5; // shelf to shelf in the bookcase
@@ -145,13 +151,15 @@ export class Shelf {
       const row = newRow({
         key: lr.key,
         label: lr.label || '',
+        folder: lr.folder || '',
+        inside: lr.inside || [],
         shelfId: lr.shelfId ?? null,
         entries,
         sections: lr.sections ? lr.sections.map((x) => ({ ...x })) : null,
         editableSections: !!lr.editableSections,
       });
       // each shelf keeps its place; otherwise the selected book (or the start)
-      let idx = old ? clamp(Math.round(old.pTarget), 0, Math.max(0, entries.length - 1)) : 0;
+      let idx = old && old.folder === (lr.folder || '') ? clamp(Math.round(old.pTarget), 0, Math.max(0, entries.length - 1)) : 0;
       const want = selectId || (prevSel && prevSel.meta.id);
       const wi = want ? entries.findIndex((x) => x.meta.id === want) : -1;
       if (wi >= 0 && (!old || selectId || prevKey === lr.key)) idx = wi;
@@ -723,7 +731,7 @@ export class Shelf {
       entry: L.entry,
       prev: inSec(i - 1) ? this.entries[i - 1] || null : null,
       next: inSec(i + 1) ? this.entries[i + 1] || null : null,
-      section: this.row.editableSections ? (sec ? sec.label : '') : undefined,
+      section: this.row.editableSections ? sectionAfter(L.entry.meta.section, sec ? sec.path ?? sec.label : this.row.folder || '') : undefined,
     };
   }
 

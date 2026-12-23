@@ -171,10 +171,10 @@ export function newShelfId() {
  * What stands where. Returns { mode: 'row' | 'case', rows: [{ key, label, metas, sections }] } where sections
  * are [{ label, from, to }] (indices into metas, `to` exclusive), only for grouped rows.
  */
-export function layout(metas, { group = 'none', order = 'added', reverse = false, shelves = [], marks = new Map() } = {}) {
+export function layout(metas, { group = 'none', order = 'added', reverse = false, shelves = [], marks = new Map(), folders = {} } = {}) {
   const sort = (list) => sortBooks(list, order, reverse, marks);
   if (group === 'shelves') {
-    const rows = shelves.map((s) => shelfRow(s, metas.filter((m) => m.shelf === s.id), sort));
+    const rows = shelves.map((s) => shelfRow(s, metas.filter((m) => m.shelf === s.id), sort, folders[s.id] || ''));
     const loose = metas.filter((m) => !m.shelf || !shelves.some((s) => s.id === m.shelf));
     if (loose.length || !rows.length) rows.push({ key: 'shelf:none', shelfId: null, label: shelves.length ? 'Not on a shelf' : 'All books', metas: sort(loose) });
     return { mode: 'case', rows };
@@ -231,26 +231,36 @@ export function layout(metas, { group = 'none', order = 'added', reverse = false
 }
 
 /**
- * One of your shelves, in its sections (a folder's subfolders, or named by hand): books with no section stand
- * first, unlabelled, then the sections by name ("01 …", "02 …" in number order). The order applies inside each.
+ * One of your shelves, opened at one of its folders (`path`, "" for the shelf itself). A section's name is a path of
+ * folders ("Ancient / Greek": a folder's subfolders, Zotero's collections, GoodNotes' folders); what stands on the
+ * shelf is everything inside the open folder, the books directly in it first, unlabelled, then each folder in it under
+ * its own label, in name order ("01 …", "02 …" in number order). The order applies inside each.
+ *   row.folder   the open folder;  row.inside  the folders in it: [{ name, path, count }]
+ *   section.path the folder a section is (where a book carried into it goes)
  */
-function shelfRow(s, list, sort) {
-  const bySec = new Map();
+function shelfRow(s, list, sort, path) {
+  const within = (m, p) => !p || m.section === p || (m.section || '').startsWith(p + ' / ');
+  if (path && !list.some((m) => within(m, path))) path = ''; // (a folder that has gone: the shelf itself)
+  const bySub = new Map();
   for (const m of list) {
-    const k = (m.section || '').trim();
-    if (!bySec.has(k)) bySec.set(k, []);
-    bySec.get(k).push(m);
+    if (!within(m, path)) continue;
+    const rest = (m.section || '').trim().slice(path ? path.length + 3 : 0);
+    const k = path && m.section === path ? '' : rest.split(' / ')[0].trim();
+    if (!bySub.has(k)) bySub.set(k, []);
+    bySub.get(k).push(m);
   }
-  const names = [...bySec.keys()].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : collator.compare(a, b)));
+  const names = [...bySub.keys()].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : collator.compare(a, b)));
   const metas = [];
   const sections = [];
   for (const k of names) {
-    const inner = sort(bySec.get(k));
-    sections.push({ label: k, from: metas.length, to: metas.length + inner.length });
+    const inner = sort(bySub.get(k));
+    const full = k ? (path ? `${path} / ${k}` : k) : path;
+    sections.push({ label: k, path: full, from: metas.length, to: metas.length + inner.length });
     metas.push(...inner);
   }
   const named = sections.some((x) => x.label);
-  return { key: `shelf:${s.id}`, shelfId: s.id, label: s.name, metas, sections: named ? sections : null, editableSections: true };
+  const inside = sections.filter((x) => x.label).map((x) => ({ name: x.label, path: x.path, count: x.to - x.from }));
+  return { key: `shelf:${s.id}`, shelfId: s.id, label: s.name, folder: path, inside, metas, sections: named ? sections : null, editableSections: true };
 }
 
 /** The sections on one of your shelves, by name. */

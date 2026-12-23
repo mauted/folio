@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Folio's server: the app, and a library read straight from folders that stay as they are.
 
-    GET /                         the app (FOLIO_APP)
+    GET /                         the app (FOLIO_APP); sw.js comes stamped with the app's version, so that installed
+                                  copies take a new one as soon as the checkout changes
     GET /library/index.json       every book: {"books": [{id, shelf, section, title, author, pages, w, h, size, rev}]}
                                   (a Zotero paper in a collection: id <paper>.<collection>)
     GET /library/books/<id>.pdf   one book's PDF, when it is opened
@@ -368,6 +369,25 @@ LIB = Library()
 STATES = States()
 
 
+# ------------------------------------------------------------------ the app's version
+_stamp = {'at': 0, 'v': ''}
+
+
+def app_version():
+    """A short hash of every app file's name, size and time (looked at again at most every 10 s)."""
+    if time.time() - _stamp['at'] > 10:
+        h = hashlib.sha1()
+        for root, dirs, files in os.walk(APP):
+            dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d != 'deploy')
+            for name in sorted(files):
+                if name.startswith('.'):
+                    continue
+                st = os.stat(os.path.join(root, name))
+                h.update(f'{os.path.relpath(os.path.join(root, name), APP)}|{st.st_size}|{st.st_mtime_ns}\n'.encode())
+        _stamp.update(at=time.time(), v=h.hexdigest()[:12])
+    return _stamp['v']
+
+
 # ------------------------------------------------------------------ HTTP
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
@@ -384,6 +404,8 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split('?', 1)[0]
+        if path == '/sw.js':
+            return self.send_sw()
         if path == '/library/index.json':
             return self.send_json(LIB.listing())
         if path == '/library/state.json':
@@ -418,6 +440,15 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_HEAD(self):
         self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+
+    def send_sw(self):
+        with open(os.path.join(APP, 'sw.js'), encoding='utf-8') as f:
+            body = re.sub(r"const VERSION = '[^']*';", f"const VERSION = '{app_version()}';", f.read(), count=1).encode()
+        self.send_response(HTTPStatus.OK)
+        self.send_header('Content-Type', 'text/javascript; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()  # (no-cache: see end_headers)
+        self.wfile.write(body)
 
     def send_json(self, obj):
         body = json.dumps(obj, ensure_ascii=False).encode()

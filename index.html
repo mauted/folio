@@ -28,7 +28,10 @@
     <button type="button" class="ib" id="find-btn" data-i="loupe" data-n="Search"></button>
     <button type="button" class="ib s" id="sort-btn" data-i="arrange" data-n="Arrange the shelf" aria-haspopup="true" aria-expanded="false"></button>
   </div>
-  <button type="button" id="bar-name" hidden></button>
+  <div id="bar-where">
+    <button type="button" class="ib s" id="folder-up" data-i="left" data-n="Up a folder" hidden></button>
+    <button type="button" id="bar-name" hidden></button>
+  </div>
   <div class="cap">
     <button type="button" class="ib r" id="rb-bookmark" data-i="flag" data-n="Bookmark" aria-pressed="false"></button>
     <button type="button" class="ib" id="details-btn" data-i="info" data-n="About this book"></button>
@@ -71,6 +74,8 @@
   </div>
 </nav>
 <button type="button" id="tray-mini" aria-label="Tools"></button>
+
+<div class="pop menu" id="folder-menu" role="menu" aria-label="Folders" hidden></div>
 
 <div class="pop menu" id="add-menu" role="menu" hidden>
   <button type="button" role="menuitem" id="add-files"><span data-i="file"></span>PDFs</button>

@@ -43,4 +43,6 @@ Open `https://<machine>.<tailnet>.ts.net:8443/`, and on a phone Share → Add to
 `tailscale serve`, so it is reachable over the tailnet alone. Never `funnel`.
 
 Updating: `git pull`, then `docker compose up -d --build` if `deploy/` changed (the app itself is read from the
-checkout, so a pull is enough for it).
+checkout, so a pull is enough for it). The service stamps `sw.js` with a hash of the app's files, so every device
+picks up the new version by itself the next time Folio comes to the front (at once on the shelf, or when the open
+book is closed).

@@ -358,7 +358,12 @@ export class Gestures {
       const quick = (e.timeStamp || performance.now()) - p.t0 < this.app.tapMs;
       // a tap on the fore-edge turns the page, from where your finger had lifted it
       if (fl && !fl.caught && moved < 10 && quick && !g.quiet && e.type !== 'pointercancel') this.tapDrag(fl);
-      else this.releaseDrag(e.type === 'pointercancel', p.vx);
+      else {
+        // a short quick swipe is a flick even when it brought only a few moves to measure its speed by: its average
+        const dt = (e.timeStamp || performance.now()) - p.t0;
+        const avg = dt < 350 ? ((p.x - p.x0) / Math.max(16, dt)) * 1000 : 0;
+        this.releaseDrag(e.type === 'pointercancel', Math.abs(avg) > Math.abs(p.vx) ? avg : p.vx);
+      }
       this.gesture = null;
       return;
     }

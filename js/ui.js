@@ -13,7 +13,7 @@ import { PanelUI } from './ui-panel.js';
 import { BookUI } from './ui-book.js';
 
 // what opens from a button, and that button
-const POPS = { 'add-menu': 'add-btn', 'arrange-pop': 'sort-btn', 'light-pop': 'light-btn', goto: 'rb-pages', 'ink-pop': null };
+const POPS = { 'add-menu': 'add-btn', 'folder-menu': 'bar-name', 'arrange-pop': 'sort-btn', 'light-pop': 'light-btn', goto: 'rb-pages', 'ink-pop': null };
 
 export class UI {
   constructor(app) {
@@ -45,8 +45,20 @@ export class UI {
     on('rb-mag', () => this.app.toggleMagnifier());
     on('rb-pages', () => this.toggleGoto());
     on('bar-name', () => {
-      if (this.app.reader.isOpen) this.openBook();
-      else this.openShelfPanel(this.app.shelf.rows[this.app.shelf.r]);
+      if (this.app.reader.isOpen) return this.openBook();
+      const row = this.app.shelf.rows[this.app.shelf.r];
+      // a shelf with folders: what is in the one you are in, and the way up; else the shelf's settings
+      if (row && (row.folder || (row.inside && row.inside.length))) this.toggleFolderMenu(row);
+      else this.openShelfPanel(row);
+    });
+    on('folder-up', () => this.app.folderUp());
+    $('folder-menu').addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const row = this.app.shelf.rows[this.app.shelf.r];
+      this.toggleFolderMenu(row, false);
+      if (b.dataset.settings != null) this.openShelfPanel(row);
+      else if (row) this.app.openFolder(row.shelfId, b.dataset.path);
     });
     on('flag-tip', () => this.flagTipGo && this.flagTipGo());
 
@@ -157,9 +169,25 @@ export class UI {
 
   // ------------------------------------------------------------------ the bar
   /** In a bookcase, the name of the shelf you are at stands in the bar. */
-  setShelfName(name) {
+  setShelfName(name, row = null) {
     this.shelfName = name || '';
+    this.shelfRow = name ? row : null;
     this.syncName();
+    if (this.popped && this.popped.id === 'folder-menu') this.toggleFolderMenu(this.shelfRow, !!this.shelfRow);
+  }
+
+  /** The folders in the one the shelf is open at, and the way up to the one around it. */
+  toggleFolderMenu(row, force) {
+    if (!row || !this.pop('folder-menu', force)) return;
+    const up = row.folder ? row.folder.split(' / ').slice(0, -1) : null;
+    const item = (path, icon, text, n = '') =>
+      `<button type="button" role="menuitem" data-path="${esc(path)}">${ICON[icon]}<span>${esc(text)}</span>${n !== '' ? `<span class="n">${n}</span>` : ''}</button>`;
+    $('folder-menu').innerHTML = [
+      up ? item(up.join(' / '), 'left', up.length ? up[up.length - 1] : row.label) : '',
+      ...(row.inside || []).map((f) => item(f.path, 'folder', f.name, f.count)),
+      `<button type="button" role="menuitem" data-settings>${ICON.settings}<span>Shelf settings</span></button>`,
+    ].join('');
+    this.placePop();
   }
 
   syncName() {
@@ -167,6 +195,7 @@ export class UI {
     const name = m ? m.title : this.reading ? '' : this.shelfName;
     $('bar-name').textContent = name || '';
     $('bar-name').hidden = !name;
+    $('folder-up').hidden = !!this.reading || !(this.shelfRow && this.shelfRow.folder);
     this.syncFinder();
     nameIt($('now-btn'), this.reading ? 'Contents and notes' : 'All books');
     nameIt($('find-btn'), this.reading ? 'Search in this book' : 'Search your books');

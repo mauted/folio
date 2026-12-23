@@ -210,9 +210,39 @@ body[data-mode='reading'] .cap,
 #light-time:empty {
   display: none;
 }
+/* where you are on the shelf: up a folder, and the shelf › folder › folder (a tap opens the folder's menu) */
+#bar-where {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(52vw, 600px);
+  pointer-events: none;
+}
+#folder-up {
+  pointer-events: auto;
+  flex: none;
+  min-width: 38px;
+  height: 38px;
+  border-radius: 19px;
+  background: var(--panel);
+  box-shadow: var(--lift);
+}
+#folder-menu {
+  max-height: min(60vh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#folder-menu .n {
+  margin-left: auto;
+  padding-left: 14px;
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
 #bar-name {
   pointer-events: auto;
-  max-width: min(44vw, 520px);
+  min-width: 0;
+  max-width: 100%;
   height: 38px;
   padding: 0 18px;
   border-radius: 19px;
