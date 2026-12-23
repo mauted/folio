@@ -1,4 +1,5 @@
-# Folio on the homelab. Paths come from .env next to this file (see README.md).
+# Folio on the homelab, reading the Zotero storage and GoodNotes backup folders where they are (read-only).
+# Paths come from .env next to this file (see README.md).
 services:
   folio:
     image: nginx:1.27-alpine
@@ -8,5 +9,6 @@ services:
       - "127.0.0.1:${FOLIO_PORT:-8095}:8080"   # never 0.0.0.0: reached through `tailscale serve` only
     volumes:
       - ${FOLIO_APP}:/srv/folio:ro
-      - ${FOLIO_LIBRARY}:/srv/library:ro
+      - ${ZOTERO_STORAGE}:/srv/library/Zotero:ro
+      - ${GOODNOTES_DIR}:/srv/library/GoodNotes:ro
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
