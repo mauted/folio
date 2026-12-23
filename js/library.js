@@ -7,6 +7,8 @@ import { strokePolygons, strokeLook } from './ink.js';
 import { fromFor } from './leaves.js';
 import * as store from './store.js';
 import { coverCut } from './text.js';
+import { drop as dropPages } from './pagestore.js';
+import { drop as dropText } from './textstore.js';
 
 function newId() {
   return 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -92,6 +94,42 @@ export async function importFiles(files, existing, onProgress, { shelf = null, s
     }
   }
   return { added, skipped, failed, known: already };
+}
+
+/**
+ * A newer copy of a book already in the library (a notebook written in since): its pages, size and cover change; its
+ * id, look, bookmarks, place and your marks stay. `patch`: fields to set as well (where it came from, when).
+ */
+export async function refreshFile(meta, file, patch = {}) {
+  let doc = null;
+  try {
+    const buf = await file.arrayBuffer();
+    doc = await openPdf(buf);
+    const m = await readMeta(doc, file.name);
+    const outline = await readOutline(doc);
+    const coverW = 1024;
+    const cover = await renderPageToCanvas(doc, 1, coverW, Math.round(coverW / m.coverAspect));
+    const coverBlob = await canvasToBlob(cover, 'image/jpeg', 0.86);
+    cover.width = cover.height = 1;
+    Object.assign(meta, {
+      pages: m.pages,
+      aspect: m.aspect,
+      pageW: m.pageW,
+      pageH: m.pageH,
+      size: file.size,
+      outline: outline.slice(0, 400),
+      fingerprint: `${(doc.fingerprints && doc.fingerprints[0]) || ''}:${file.size}`,
+      spread: Math.min(meta.spread || 0, m.pages),
+      ...patch,
+    });
+    if (meta.look && meta.look.coverMode === 'image') meta.cut = await coverCut(doc).catch(() => undefined);
+    await dropPages(meta.id);
+    await dropText(meta.id);
+    await store.addBook(meta, new Blob([buf], { type: 'application/pdf' }), coverBlob);
+    return true;
+  } finally {
+    if (doc) doc.destroy();
+  }
 }
 
 // ------------------------------------------------------------------ folders

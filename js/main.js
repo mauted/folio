@@ -15,7 +15,7 @@ import { UI } from './ui.js';
 import { Loupe } from './loupe.js';
 import * as store from './store.js';
 import { makeBackup, openBackup, restoreBackup } from './backup.js';
-import { importFiles, exportAnnotated, folderShelves, filesFromDrop } from './library.js';
+import { importFiles, refreshFile, exportAnnotated, folderShelves, filesFromDrop } from './library.js';
 import { listServerLibrary, fetchServerFile, placeOf, takenPaths, markTaken } from './serverlib.js';
 import { fromFor, fromOf, relay } from './leaves.js';
 import { openPdf, samplePages, TONE_V } from './pdfdoc.js';
@@ -1103,19 +1103,26 @@ class App {
         return;
       }
       const taken = takenPaths();
-      for (const m of this.metas) if (m.serverPath) taken.add(m.serverPath);
+      const here = new Map(this.metas.filter((m) => m.serverPath).map((m) => [m.serverPath, m]));
+      for (const p of here.keys()) taken.add(p);
       const fresh = list.filter((f) => !taken.has(f.path));
-      if (!fresh.length) {
+      // written in since (a notebook): a newer copy, unless it is open just now
+      const open = this.reader.isOpen && this.currentMeta();
+      const newer = list.filter((f) => {
+        const m = here.get(f.path);
+        return m && (m.serverSize !== f.size || m.serverTime !== f.mtime) && !(open && open.id === m.id);
+      });
+      if (!fresh.length && !newer.length) {
         if (!quiet) this.ui.toast('Nothing new in your library', 2200);
         return;
       }
-      await this.queueImport(fresh.length, () => this.takeServerFiles(fresh));
+      await this.queueImport(fresh.length + newer.length, () => this.takeServerFiles(fresh, newer.map((f) => [f, here.get(f.path)])));
     })().finally(() => (this.syncing = null));
     return this.syncing;
   }
 
   /** (in its turn, like any other import) */
-  async takeServerFiles(fresh) {
+  async takeServerFiles(fresh, newer = []) {
     if (this.group !== 'shelves') {
       this.group = 'shelves';
       setPref('group', this.group);
@@ -1147,7 +1154,7 @@ class App {
           saveShelves(this.shelves);
         }
       }
-      const extra = { serverPath: entry.path };
+      const extra = { serverPath: entry.path, serverSize: entry.size, serverTime: entry.mtime };
       if (entry.title) extra.title = entry.title;
       if (entry.author) extra.author = entry.author;
       const res = await importFiles([file], this.metas, null, {
@@ -1167,11 +1174,36 @@ class App {
       t.failed.push(...res.failed);
       if (!res.failed.length) markTaken([entry.path]);
     }
-    const said = t.added ? [`${t.added} from your library`] : [];
+    let renewed = 0;
+    for (let i = 0; i < newer.length; i++) {
+      const [entry, meta] = newer[i];
+      this.ui.toast(meta.title, 60000, (i + 0.5) / newer.length);
+      try {
+        const file = await fetchServerFile(entry);
+        const patch = { serverSize: entry.size, serverTime: entry.mtime };
+        if (entry.title) patch.title = entry.title;
+        if (entry.author) patch.author = entry.author;
+        await refreshFile(meta, file, patch);
+        renewed++;
+        lastId = lastId || meta.id;
+      } catch (err) {
+        console.error('library', entry.path, err);
+        t.failed.push(entry.path.split('/').pop());
+      }
+    }
+    const said = [];
+    if (t.added) said.push(`${t.added} from your library`);
+    if (renewed) said.push(`${renewed} brought up to date`);
     this.importDone({ skipped: t.skipped, failed: t.failed, said }, 4200);
     clearTimeout(this.importT);
     this.importT = 0;
-    if (!t.added) return;
+    if (!t.added && !renewed) return;
+    if (renewed) this.metas = await store.listBooks();
+    // (a renewed book gets a new model when the shelf is next stood: its cover and pages may have changed)
+    for (const [, meta] of newer) {
+      const e = this.shelf.all.get(meta.id);
+      if (e) e.stale = true;
+    }
     if (reading) this.libraryDirty = true;
     else await this.loadLibrary(lastId || (this.currentMeta() && this.currentMeta().id));
   }
