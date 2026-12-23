@@ -52,6 +52,22 @@ mimetypes.add_type('application/manifest+json', '.webmanifest')
 def pdf_facts(data_or_path):
     """pages, and the width and height most of its pages have (points)."""
     r = PdfReader(data_or_path if isinstance(data_or_path, str) else io.BytesIO(data_or_path))
+    try:
+        return page_shapes(r)
+    except Exception as err:  # a page tree pypdf won't walk (too deep, say): its own count and the size it states
+        log.info('pages from the catalogue only: %s', err)
+        pages = node = r.trailer['/Root']['/Pages']
+        box = [0, 0, 612, 792]
+        for _ in range(10000):  # down to the first page, however deep, keeping the size it inherits
+            box = node.get('/MediaBox') or box
+            if node.get('/Type') == '/Page' or not node.get('/Kids'):
+                break
+            node = node['/Kids'][0].get_object()
+        x0, y0, x1, y1 = (float(v) for v in box)
+        return int(pages['/Count']), round(abs(x1 - x0), 2), round(abs(y1 - y0), 2)
+
+
+def page_shapes(r):
     n = len(r.pages)
     at = [0] if n < 4 else sorted({round(k * (n - 1)) for k in (0.12, 0.25, 0.38, 0.5, 0.62, 0.75, 0.88)})
     shapes = []
