@@ -362,11 +362,13 @@ export class Gestures {
         // a short quick swipe is a flick even when it brought only a few moves to measure its speed by: its average
         const dt = (e.timeStamp || performance.now()) - p.t0;
         const avg = dt < 350 ? ((p.x - p.x0) / Math.max(16, dt)) * 1000 : 0;
+        if (window.folioDebug) console.debug('folio turn release', { type: e.type, dx: p.x - p.x0, dt, vx: p.vx, avg, s: this.s });
         this.releaseDrag(e.type === 'pointercancel', Math.abs(avg) > Math.abs(p.vx) ? avg : p.vx);
       }
       this.gesture = null;
       return;
     }
+    if (window.folioDebug) console.debug('folio page pointer up', { type: e.type, mode: g && g.mode, dx: p.x - p.x0, dy: p.y - p.y0, phase: this.phase, s: this.s, flights: this.flights.length });
     if (g && g.mode === 'pending' && e.type !== 'pointercancel') {
       const quick = (e.timeStamp || performance.now()) - p.t0 < this.app.tapMs;
       if (quick && !g.hand && !g.quiet) this.tap(p.x0, p.y0, p.type, e.timeStamp);

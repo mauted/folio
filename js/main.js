@@ -41,6 +41,10 @@ function pref(key, fallback) {
     return fallback;
   }
 }
+// ?debug in the address: what taps and swipes are taken for, in the console
+const DEBUG = new URLSearchParams(location.search).has('debug');
+window.folioDebug = DEBUG;
+
 function setPref(key, value) {
   try {
     localStorage.setItem('folio.' + key, value);
@@ -1478,6 +1482,7 @@ class App {
     if (fh) return void this.flagTap(fh, 'shelf');
     this.clearPeek();
     const hit = this.shelf.pick(this.ndc(e.clientX, e.clientY));
+    if (DEBUG) console.debug('folio shelf tap', e.clientX, e.clientY, hit && (hit.tab ? { tab: hit.tab.section.path, shelf: hit.tab.row.shelfId } : hit.plate ? 'plate' : hit.entry && hit.entry.meta.id));
     if (!hit) return;
     // a folder's label opens it
     if (hit.tab) return void (hit.tab.row.shelfId && hit.tab.section.label ? this.openFolder(hit.tab.row.shelfId, hit.tab.section.path) : this.shelf.select(hit.tab.section.from));

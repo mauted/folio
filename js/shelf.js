@@ -428,9 +428,9 @@ export class Shelf {
     if (deco.plank) this.group.add(deco.plank);
     // (no bookends: they cut through the first and last book when it opened)
     // section labels (a row in sections, or the named sections of one of your shelves) and the shelf's name
-    // plate (the bookcase). They are fixed to a plank's edge: with no plank there are none (the shelves are still
-    // in Arrange's list), and the books on no shelf of yours never get a plate.
-    const labelled = this.plankStyle !== 'none';
+    // plate (the bookcase). They sit on a plank's edge; in the bookcase they are there with no plank too, on the
+    // ledge the books stand on, since its folders are opened by them. The books on no shelf of yours get no plate.
+    const labelled = this.plankStyle !== 'none' || this.mode === 'case';
     if (labelled && row.sections && (row.sections.length > 1 || row.editableSections)) {
       row.sections.forEach((s, i) => {
         if (!s.label) return; // a shelf's books outside any section stand first, unlabelled
