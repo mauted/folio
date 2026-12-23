@@ -9,7 +9,7 @@ import { BookLight } from './booklight.js';
 import { seedOf } from './years.js';
 import { END_TINT, dressOpenBook, lightUniforms, openBookMaterials } from './bookmats.js';
 import { bindingKind, bindingMaps } from './binding.js';
-import { firstInside, leavesOf, moved, onRight, pageOf, pagesAt, spreadOf } from './leaves.js';
+import { firstInside, leavesOf, moved, onRight, pageOf, pagesAt, spreadOf, startOf } from './leaves.js';
 import { FLAG, flagsOf, makeFlagMesh, flagMatrix, flagScreenBox, pickBox } from './markers.js';
 import { applyPaper } from './paper.js';
 import { InkLayer } from './ink.js';
@@ -133,9 +133,9 @@ export class Reader {
     this.active = true;
     this.phase = 'opening';
     this.tl = 0;
-    const saved = clamp(this.meta.spread || 0, 0, d.leaves);
+    const saved = clamp(this.meta.spread || startOf(d.from), 0, d.leaves);
     this.sTarget = at != null ? clamp(this.spreadWith(at), 0, d.leaves) : saved;
-    this.finger = at != null && saved > 0 && saved !== this.sTarget ? { s: saved, side: this.meta.side || 0 } : null;
+    this.finger = at != null && this.meta.spread > 0 && saved !== this.sTarget ? { s: saved, side: this.meta.side || 0 } : null;
     this.jumpLanded = at != null ? this.sTarget : null;
     this.s = Math.max(0, this.sTarget - OPEN.short);
     this.flights.length = 0;
@@ -978,7 +978,7 @@ export class Reader {
     const { solo } = this;
     if (solo) [left, right] = [this.pageHere(), null];
     this.app.ui.updateReaderBar({
-      left: left ?? (right ? null : this.d.pages), // (the last leaf's blank back: you are still at the last page)
+      left: left ?? (right ? null : this.s ? this.d.pages : 1), // (a blank leaf before page 1; the last leaf's blank back: you are still at the last page)
       right,
       first: firstInside(this.d.from),
       pages: this.d.pages,

@@ -3,7 +3,8 @@
 
     GET /                         the app (FOLIO_APP); sw.js comes stamped with the app's version, so that installed
                                   copies take a new one as soon as the checkout changes
-    GET /library/index.json       every book: {"books": [{id, shelf, section, title, author, pages, w, h, size, rev}]}
+    GET /library/index.json       every book: {"books": [{id, shelf, section, title, author, pages, w, h, size, rev, flip}]}
+                                  (flip 1: the odd numbers printed on its pages stand on the PDF's even pages)
                                   (a Zotero paper in a collection: id <paper>.<collection>)
     GET /library/books/<id>.pdf   one book's PDF, when it is opened
     GET /library/state.json       where you are in every book: {id: {spread, bookmarks, t}}
@@ -33,6 +34,7 @@ import posixpath
 import re
 import shutil
 import statistics
+import subprocess
 import threading
 import time
 import urllib.request
@@ -40,6 +42,7 @@ import zipfile
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+import pypdfium2 as pdfium
 from pypdf import PdfReader
 
 APP = os.environ.get('FOLIO_APP', '/srv/folio')
@@ -88,6 +91,117 @@ def page_shapes(r):
         shapes.append((w, h))
     w, h = sorted(shapes, key=lambda s: s[0] / s[1])[len(shapes) // 2]
     return n, round(w, 2), round(h, 2)
+
+
+SOME = 14  # pages in a row, in each of a few places: enough to tell
+BAND = 0.15  # how far from its head and foot a page's number may stand
+ALONE = re.compile(r'^\D{0,3}?(\d{1,4})\D{0,3}$')
+AT_AN_END = re.compile(r'^(\d{1,4})(?=\s|$)|(?<=\s)(\d{1,4})$')
+
+
+def printed_numbers(page):
+    """The numbers at the ends of the lines at a page's head and foot: its own number is among them, if it has one."""
+    x0, y0, x1, y1 = page.get_bbox()
+    band = BAND * (y1 - y0)
+    tp = page.get_textpage()
+    try:
+        bands = [tp.get_text_bounded(x0, y1 - band, x1, y1), tp.get_text_bounded(x0, y0, x1, y0 + band)]
+    finally:
+        tp.close()
+    return numbers_in(bands)
+
+
+def numbers_in(bands):
+    out = set()
+    for text in bands:
+        for line in re.split(r'[\r\n]+', text):
+            line = line.strip()
+            alone = ALONE.match(line)
+            for v in [alone.group(1)] if alone else [a or b for a, b in AT_AN_END.findall(line)]:
+                if 0 < int(v) < 5000:
+                    out.add(int(v))
+    return out
+
+
+def is_scan(page):
+    """A picture of a page: one image over most of it."""
+    w, h = page.get_size()
+    for image in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE], max_depth=3):
+        x0, y0, x1, y1 = image.get_pos()
+        if abs((x1 - x0) * (y1 - y0)) > 0.6 * w * h:
+            return True
+    return False
+
+
+def seen_numbers(page):
+    """The same for a scan: its head and foot are drawn and their text recognised."""
+    w, h = page.get_size()
+    scale = min(3.0, 1300 / w)  # (about 150 dpi for a book's page)
+    cut = (1 - BAND) * h
+    wide, rows = 0, b''  # (one above the other, white between them: one picture to recognise)
+    for crop in ((0, cut, 0, 0), (0, 0, 0, cut)):  # (what to leave out: left, bottom, right, top)
+        pic = page.render(scale=scale, crop=crop, grayscale=True)
+        raw = bytes(pic.buffer)
+        wide = pic.width
+        rows += b''.join(raw[y * pic.stride:y * pic.stride + wide] for y in range(pic.height)) + b'\xff' * (40 * wide)
+        pic.close()
+    # black on white: the paper's grain, its stains and what shines through from behind would be read as letters
+    ink = int(0.6 * statistics.median(rows[::997]))
+    rows = rows.translate(bytes(0 if v < ink else 255 for v in range(256)))
+    got = subprocess.run(['tesseract', 'stdin', 'stdout', '--dpi', '150', '--psm', '6'],
+                         input=b'P5 %d %d 255\n' % (wide, len(rows) // wide) + rows, timeout=60,
+                         capture_output=True, check=True, env={**os.environ, 'OMP_THREAD_LIMIT': '1'})
+    return numbers_in([got.stdout.decode('utf-8', 'replace')])
+
+
+def numbering(pdf, places, read, some=SOME):
+    """In how many of these places the odd numbers stand on the PDF's odd pages, and in how many on its even ones."""
+    n = len(pdf)
+    votes = [0, 0]
+    for a in dict.fromkeys(max(0, min(n - some, round(k * n))) for k in places):
+        if max(votes) >= 2 and not min(votes):
+            break  # (two places agree)
+        ahead = {}  # how many pages the PDF's number is ahead of the printed one → on how many pages
+        for k in range(a, min(n, a + some)):
+            page = pdf[k]
+            try:
+                for v in read(page):
+                    ahead[k + 1 - v] = ahead.get(k + 1 - v, 0) + 1
+            finally:
+                page.close()
+        most = [max((c for o, c in ahead.items() if o & 1 == side), default=0) for side in (0, 1)]
+        if max(most) >= 4 and abs(most[0] - most[1]) >= 2:
+            votes[most[1] > most[0]] += 1
+    return votes
+
+
+def printed_flip(data):
+    """1 where the odd numbers printed on the pages stand on the PDF's even pages, 0 where on its odd ones, or where
+    there are none: the odd ones belong on the right (js/leaves.js). What is printed says it (in a scan whose
+    text has none, what can be recognised of its pictures), else the PDF's own names for its pages. js/text.js
+    printedFlip does the same for books added on a device, but for the recognising."""
+    pdf = pdfium.PdfDocument(data)
+    try:
+        n = len(pdf)
+        votes = numbering(pdf, (0.2, 0.35, 0.5, 0.65, 0.8), printed_numbers)
+        if votes[0] == votes[1] and is_scan(pdf[n // 2]):
+            votes = numbering(pdf, (0.3, 0.6, 0.45, 0.75), seen_numbers, 8)
+        if votes[0] == votes[1]:
+            names = [pdf.get_page_label(i) for i in range(n)]
+            for i, x in enumerate(names):
+                if re.fullmatch(r'[0-9]{1,5}', x or ''):
+                    votes[(i + 1 - int(x)) & 1] += 1
+        return int(votes[1] > votes[0])
+    finally:
+        pdf.close()
+
+
+def safe_flip(data):
+    try:
+        return printed_flip(data)
+    except Exception as err:  # (a PDF this reader can't take: its own odd pages lie on the right)
+        log.warning('no page numbers read: %s', err)
+        return 0
 
 
 YEAR = re.compile(r'^(1[5-9]|20)\d\d[a-z]?$')
@@ -241,16 +355,19 @@ class Library:
             with zipfile.ZipFile(path) as z:
                 data = z.read(info)
             pages, w, h = pdf_facts(data)
+            flip = safe_flip(data)
             title, author = zotero_names(os.path.basename(info.filename))
             return {'id': 'z-' + key, 'shelf': 'Zotero', 'section': None, 'title': title, 'author': author,
                     'file': os.path.basename(info.filename), 'pages': pages, 'w': w, 'h': h,
-                    'size': info.file_size, 'rev': rev, 'src': [path, info.filename]}
+                    'size': info.file_size, 'rev': rev, 'flip': flip, 'src': [path, info.filename]}
         rel = os.path.relpath(path, GOODNOTES)
         folders = os.path.dirname(rel).split(os.sep) if os.path.dirname(rel) else []
         pages, w, h = pdf_facts(path)
+        with open(path, 'rb') as f:
+            flip = safe_flip(f.read())
         return {'id': 'g-' + hashlib.sha1(rel.encode()).hexdigest()[:16], 'shelf': 'GoodNotes',
                 'section': ' / '.join(folders) or None, 'title': os.path.basename(rel)[:-4], 'author': '',
-                'file': os.path.basename(rel), 'pages': pages, 'w': w, 'h': h, 'size': st.st_size, 'rev': rev,
+                'file': os.path.basename(rel), 'pages': pages, 'w': w, 'h': h, 'size': st.st_size, 'rev': rev, 'flip': flip,
                 'src': [path, None]}
 
     def scan(self):
@@ -262,7 +379,7 @@ class Library:
             except OSError:
                 continue
             old = self.seen.get(path)
-            if old and old[0] == st.st_size and old[1] == int(st.st_mtime):
+            if old and old[0] == st.st_size and old[1] == int(st.st_mtime) and (not old[2] or 'flip' in old[2]):
                 found[path] = old
                 continue
             try:

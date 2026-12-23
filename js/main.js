@@ -20,7 +20,7 @@ import * as remote from './remote.js';
 import { chooseLook } from './textures.js';
 import { fromFor, fromOf, relay } from './leaves.js';
 import { openPdf, samplePages, TONE_V } from './pdfdoc.js';
-import { coverCut } from './text.js';
+import { printedFlip } from './text.js';
 import { GROUPS, ORDERS, layout as arrangeLayout, sortBooks, loadShelves, saveShelves, reconcileShelves, newShelfId, seedManualOrder, orderBetween } from './arrange.js';
 import {
   luminance,
@@ -282,7 +282,7 @@ class App {
     let kept = false;
     const r = this.reader;
     const open = r.isOpen && r.meta.id === meta.id;
-    if (meta.cut == null && fromFor(meta) > 1) {
+    if (meta.cut !== 1 && fromFor(meta) > 1) {
       // (you wrote on page 1: it stays inside too)
       const marks = open ? r.ink.marks : await store.getMarks(meta.id).catch(() => new Map());
       if ((marks.get(1) || []).length) {
@@ -312,8 +312,7 @@ class App {
       for (;;) {
         await wait(1200);
         while (this.reader.active) await wait(2500);
-        const uncut = (x) => x.cut == null && fromFor(x) > 1; // (its cover is outside: what comes behind it?)
-        const m = this.metas.find((x) => (!x.pageTone || x.inner == null || uncut(x)) && !tried.has(x.id));
+        const m = this.metas.find((x) => (!x.pageTone || x.inner == null || x.flip == null) && !tried.has(x.id));
         if (!m) break;
         tried.add(m.id);
         const blob = await store.getFile(m.id).catch(() => null);
@@ -321,15 +320,15 @@ class App {
         let doc = null;
         try {
           doc = await openPdf(await blob.arrayBuffer());
-          const cut = uncut(m) ? await coverCut(doc) : null;
-          const { tone, inner } = await samplePages(doc, cut || fromOf(m));
+          const flip = m.flip ?? (await printedFlip(doc)); // (on which side its odd numbers lie)
+          const { tone, inner } = await samplePages(doc, fromFor({ ...m, flip }));
           // the library may have been reloaded meanwhile: write to the book as it is now
           const cur = this.metas.find((x) => x.id === m.id);
           if (!cur) continue;
           const r = this.reader;
-          if (cut) {
-            cur.cut ??= cut;
-            if (r.isOpen && r.meta.id === cur.id) r.meta.cut = cur.cut; // (its pages stay where they are while you read)
+          if (cur.flip == null) {
+            cur.flip = flip;
+            if (r.isOpen && r.meta.id === cur.id) r.meta.flip = flip; // (its pages stay where they are while you read)
             else await this.lay(cur);
           }
           cur.inner ??= inner;
@@ -1205,6 +1204,11 @@ class App {
         else delete m.from;
         put.add(m);
       }
+      // on which side the odd numbers printed in it lie, as the server read them (loadLibrary lays the pages so)
+      if (b.flip != null && m.flip !== b.flip) {
+        m.flip = b.flip;
+        put.add(m);
+      }
       // where you are: the latest, here or there
       const r = reads && reads[remote.paperOf(b.id)];
       const theirs = r ? r.t : 0;
@@ -1232,8 +1236,6 @@ class App {
       localStorage.removeItem('folio-server-taken');
     } catch {}
     for (const m of renewed) await store.dropFile(m.id);
-    // books laid from page 2 before: odd pages back on the right
-    for (const m of this.metas) if (fromOf(m) === 2 && !relaid.includes(m)) relaid.push(m), put.add(m);
     for (const m of relaid) {
       if (open && open.id === m.id) continue;
       const e = this.shelf.all.get(m.id);
