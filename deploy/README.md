@@ -3,11 +3,14 @@
 One small service, `library.py`, serves the app and its library:
 
 - **Shelves, read in place:** Zotero's WebDAV store (`<KEY>.zip`, the PDF inside each zip is the book) and GoodNotes'
-  backup folder (its folders are sections). Both are mounted read-only; nothing is copied.
-- **Zotero's collections as sections:** with a read-only Zotero API key, the service reads your collections and items
+  backup folder. Both are mounted read-only; nothing is copied.
+- **One tree of topics:** Zotero's collections and GoodNotes' folders are merged by name, so *Learning / Physics* holds
+  the papers and the notebooks together. A top folder both have only holds the topics: each folder in it is a shelf
+  (*Physics*, *Mathematics*). Any other top folder is a shelf itself. Books in no folder stand under Unfiled.
+- **Zotero's collections:** with a read-only Zotero API key, the service reads your collections and items
   from Zotero's Web API (checked every couple of minutes, fetched again only when the library changed). A paper stands
   in each of its collections, sharing one PDF, page and ink; papers in none stand under Unfiled; titles and authors
-  are Zotero's. Without a key, the Zotero shelf is one list named from the files (`Author - Year - Title.pdf`).
+  are Zotero's. Without a key, Zotero's books are all under Unfiled, named from the files (`Author - Year - Title.pdf`).
 - **An index that loads at once:** `/library/index.json` lists every book with its pages and page shape, kept in
   memory and in a cache, and brought up to date in the background (a file is read again only when it changes).
 - **A book's PDF only when it's opened:** `/library/books/<id>.pdf`. The browser keeps the books you have opened,

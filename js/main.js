@@ -1145,6 +1145,9 @@ class App {
     const put = new Set();
     const renewed = [];
     const relaid = [];
+    const left = new Set(); // shelves books were taken from
+    const placeOf = (shelf, section) => `${shelf || ''} / ${section || ''}`;
+    const OLD_SHELVES = ['Zotero', 'GoodNotes'];
     const shelfNamed = (name) => {
       let s = this.shelves.find((x) => x.name.toLowerCase() === name.toLowerCase());
       if (!s) {
@@ -1182,7 +1185,7 @@ class App {
           section: b.section || null,
           readAt: 0,
           readOf: '0|',
-          remote: { rev: b.rev, title: b.title, author: b.author },
+          remote: { rev: b.rev, title: b.title, author: b.author, place: placeOf(b.shelf, b.section) },
         };
         put.add(m);
       } else if (m.remote.rev !== b.rev || m.remote.title !== b.title || m.remote.author !== b.author) {
@@ -1192,7 +1195,7 @@ class App {
         }
         if (m.title === m.remote.title) m.title = b.title || b.file; // (a title you gave it yourself stays)
         if (m.author === m.remote.author) m.author = b.author || '';
-        m.remote = { rev: renewed.includes(m) || m.remote.rev === b.rev ? b.rev : m.remote.rev, title: b.title, author: b.author };
+        m.remote = { ...m.remote, rev: renewed.includes(m) || m.remote.rev === b.rev ? b.rev : m.remote.rev, title: b.title, author: b.author };
         put.add(m);
       }
       // (a picture cover a short-lived version gave every library book, Dec 23 2026: stamped again)
@@ -1202,6 +1205,19 @@ class App {
         m.look = { ...m.look, coverMode: 'cloth' };
         if (this.metas.includes(m)) relaid.push(m);
         else delete m.from;
+        put.add(m);
+      }
+      // its topic has moved in the library: it goes along, unless you put it somewhere else yourself. (Until Dec 23 2026
+      // the library had a shelf for Zotero and one for GoodNotes: books still on those go to their topics.)
+      const place = placeOf(b.shelf, b.section);
+      if (m.remote.place !== place) {
+        const follows = m.remote.place == null ? OLD_SHELVES.includes(m.shelfName) : placeOf(m.shelfName, m.section) === m.remote.place;
+        if (follows) {
+          const s = shelfNamed(b.shelf || 'Library');
+          if (m.shelf) left.add(m.shelf);
+          Object.assign(m, { shelf: s.id, shelfName: s.name, section: b.section || null });
+        }
+        m.remote = { ...m.remote, place };
         put.add(m);
       }
       // on which side the odd numbers printed in it lie, as the server read them (loadLibrary lays the pages so)
@@ -1251,6 +1267,12 @@ class App {
     const first = !pref('library.met', '');
     if (!put.size && !gone.length && !first) return;
     this.metas = await store.listBooks();
+    // the shelves the library no longer has, once nothing stands on them
+    const bare = this.shelves.filter((s) => (left.has(s.id) || OLD_SHELVES.includes(s.name)) && !this.metas.some((m) => m.shelf === s.id));
+    if (bare.length) {
+      this.shelves = this.shelves.filter((s) => !bare.includes(s));
+      saveShelves(this.shelves);
+    }
     for (const m of renewed) {
       const e = this.shelf.all.get(m.id);
       if (e) e.stale = true; // (a new model for it when the shelf next stands)

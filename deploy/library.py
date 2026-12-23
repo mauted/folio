@@ -14,7 +14,7 @@
 
 Shelves are read-only folders, given as environment variables:
     FOLIO_ZOTERO     Zotero's WebDAV store: <KEY>.zip (+ <KEY>.prop); the PDF inside each zip is the book
-    FOLIO_GOODNOTES  GoodNotes' backup folder: its PDFs, its folders as sections
+    FOLIO_GOODNOTES  GoodNotes' backup folder: its PDFs, in their folders
 
 With ZOTERO_USER_ID and ZOTERO_API_KEY (a read-only key), Zotero's collections are sections too, read from the Zotero
 Web API: a paper stands in each of its collections (one book per collection, ids <paper>.<collection>, sharing the
@@ -299,6 +299,30 @@ class Collections:
 ZOTERO_COLLECTIONS = Collections()
 
 
+# ------------------------------------------------------------------ one tree of topics
+def by_topic(books):
+    """Zotero's collections and GoodNotes' folders are one tree: folders of the same name in the same place are the same
+    topic, whichever of the two a book comes from. A folder at the top that both have ("Learning") only holds the topics,
+    so each folder in it is a shelf; any other folder at the top is a shelf itself. What is left of a book's path is its
+    section on the shelf."""
+    def path(b):
+        return [x.strip() for x in (b['section'] or '').split(' / ') if x.strip()]
+
+    tops = {}
+    for b in books:
+        if path(b):
+            tops.setdefault(path(b)[0].casefold(), set()).add(b['shelf'])
+    names = {}  # (a topic written "Real analysis" here and "Real Analysis" there: as it was met first)
+    out = []
+    for b in sorted(books, key=lambda b: (b['shelf'], b['section'] or '')):
+        p = path(b)
+        p = [names.setdefault(tuple(x.casefold() for x in p[:i + 1]), x) for i, x in enumerate(p)]
+        if len(p) > 1 and len(tops[p[0].casefold()]) > 1:
+            p = p[1:]
+        out.append({**b, 'shelf': p[0] if p else 'Unfiled', 'section': ' / '.join(p[1:]) or None})
+    return sorted(out, key=lambda b: (b['shelf'] == 'Unfiled', b['shelf'].casefold(), (b['section'] or '').casefold(), b['title'].casefold()))
+
+
 # ------------------------------------------------------------------ the index
 class Library:
     def __init__(self):
@@ -324,9 +348,9 @@ class Library:
                 continue
             z = of.get(b['id'][2:], {})
             named = {'title': z.get('title') or b['title'], 'author': z.get('author') or b['author']}
-            for col, where in z.get('in') or [('unfiled', 'Unfiled')]:
+            for col, where in z.get('in') or [('unfiled', None)]:
                 out.append({**b, **named, 'id': f"{b['id']}.{col}", 'section': where})
-        return {'books': sorted(out, key=lambda b: (b['shelf'], b['section'] or '', b['title'].lower()))}
+        return {'books': by_topic(out)}
 
     def book(self, bid):
         with self.lock:
