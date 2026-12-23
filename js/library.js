@@ -17,10 +17,11 @@ function newId() {
  *   shelf, shelfName  put the new books on one of your shelves
  *   sectionFor(file)  their section on it (a folder's subfolder), or null
  *   onAdded(meta)     after each book is stored
+ *   extraFor(file)    fields that overrule what the PDF says of itself (a title and author from elsewhere), or null
  * @returns {Promise<{added: object[], skipped: string[], failed: string[], known: {meta, file}[]}>}
  *   known: files that were already in the library, with the book they are
  */
-export async function importFiles(files, existing, onProgress, { shelf = null, shelfName = null, order = null, sectionFor = null, onAdded = null } = {}) {
+export async function importFiles(files, existing, onProgress, { shelf = null, shelfName = null, order = null, sectionFor = null, onAdded = null, extraFor = null } = {}) {
   const added = [];
   const skipped = [];
   const failed = [];
@@ -75,6 +76,7 @@ export async function importFiles(files, existing, onProgress, { shelf = null, s
         shelfName,
         section: (shelf && sectionFor && sectionFor(file)) || null,
         ...(order != null ? { order: order + i } : {}),
+        ...((extraFor && extraFor(file)) || {}),
       };
       if (look.coverMode === 'image') meta.cut = await coverCut(doc).catch(() => undefined);
       if (fromFor(meta) > 1) meta.from = fromFor(meta);

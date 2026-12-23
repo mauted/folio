@@ -16,6 +16,7 @@ import { Loupe } from './loupe.js';
 import * as store from './store.js';
 import { makeBackup, openBackup, restoreBackup } from './backup.js';
 import { importFiles, exportAnnotated, folderShelves, filesFromDrop } from './library.js';
+import { listServerLibrary, fetchServerFile, placeOf, takenPaths, markTaken } from './serverlib.js';
 import { fromFor, fromOf, relay } from './leaves.js';
 import { openPdf, samplePages, TONE_V } from './pdfdoc.js';
 import { coverCut } from './text.js';
@@ -137,6 +138,7 @@ class App {
     this.ui.syncLight(this.lighting);
     store.persist();
     requestAnimationFrame((t) => this.frame(t));
+    setTimeout(() => this.syncServerLibrary({ quiet: true }), 2500); // what is new in the library on the server
     setTimeout(() => this.reader.warm(), 1500); // the open book's parts and shaders, before the first one opens
   }
 
@@ -1084,6 +1086,94 @@ class App {
       this.metas = await store.listBooks();
       this.libraryDirty = true;
     }
+  }
+
+  /**
+   * Bring in what is new in the library on the server Folio comes from (serverlib.js): one book at a time, each onto
+   * the shelf named for its folder. A path brought in once is not brought in again, even if you put the book away.
+   * quiet: said only when something came (the check when Folio opens).
+   */
+  syncServerLibrary({ quiet = false } = {}) {
+    if (this.syncing) return this.syncing;
+    this.syncing = (async () => {
+      const list = await listServerLibrary();
+      this.ui.setServerLibrary(!!list);
+      if (!list) {
+        if (!quiet) this.ui.toast('Your library can’t be reached from here', 3200);
+        return;
+      }
+      const taken = takenPaths();
+      for (const m of this.metas) if (m.serverPath) taken.add(m.serverPath);
+      const fresh = list.filter((f) => !taken.has(f.path));
+      if (!fresh.length) {
+        if (!quiet) this.ui.toast('Nothing new in your library', 2200);
+        return;
+      }
+      await this.queueImport(fresh.length, () => this.takeServerFiles(fresh));
+    })().finally(() => (this.syncing = null));
+    return this.syncing;
+  }
+
+  /** (in its turn, like any other import) */
+  async takeServerFiles(fresh) {
+    if (this.group !== 'shelves') {
+      this.group = 'shelves';
+      setPref('group', this.group);
+      this.ui.setSortLabel(this.arrangeLabel());
+    }
+    const reading = this.reader.isOpen;
+    const t = { added: 0, skipped: 0, failed: [] };
+    let lastId = null;
+    for (let i = 0; i < fresh.length; i++) {
+      const entry = fresh[i];
+      const name = entry.title || entry.path.split('/').pop();
+      this.ui.toast(name, 60000, (i + 0.5) / fresh.length);
+      let file;
+      try {
+        file = await fetchServerFile(entry);
+      } catch (err) {
+        console.error('library', entry.path, err);
+        t.failed.push(entry.path.split('/').pop());
+        continue; // (tried again next time)
+      }
+      const place = placeOf(entry.path);
+      let s = null;
+      if (place.shelf) {
+        const sname = place.shelf.trim().slice(0, 40) || 'Library';
+        s = this.shelves.find((x) => x.name.toLowerCase() === sname.toLowerCase());
+        if (!s) {
+          s = { id: newShelfId(), name: sname };
+          this.shelves.push(s);
+          saveShelves(this.shelves);
+        }
+      }
+      const extra = { serverPath: entry.path };
+      if (entry.title) extra.title = entry.title;
+      if (entry.author) extra.author = entry.author;
+      const res = await importFiles([file], this.metas, null, {
+        shelf: s ? s.id : null,
+        shelfName: s ? s.name : null,
+        order: this.sort === 'manual' ? Math.max(0, ...this.metas.map((m) => m.order || 0)) + 1024 : null,
+        sectionFor: () => place.section,
+        extraFor: () => extra,
+        onAdded: (m) => {
+          this.metas.push(m);
+          lastId = m.id;
+          this.importTick(m.id);
+        },
+      });
+      t.added += res.added.length;
+      t.skipped += res.skipped.length;
+      t.failed.push(...res.failed);
+      if (!res.failed.length) markTaken([entry.path]);
+    }
+    const said = t.added ? [`${t.added} from your library`] : [];
+    this.importDone({ skipped: t.skipped, failed: t.failed, said }, 4200);
+    clearTimeout(this.importT);
+    this.importT = 0;
+    if (!t.added) return;
+    if (reading) this.libraryDirty = true;
+    else await this.loadLibrary(lastId || (this.currentMeta() && this.currentMeta().id));
   }
 
   toggleMagnifier() {
