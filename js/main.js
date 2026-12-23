@@ -18,7 +18,7 @@ import { makeBackup, openBackup, restoreBackup } from './backup.js';
 import { importFiles, exportAnnotated, folderShelves, filesFromDrop } from './library.js';
 import * as remote from './remote.js';
 import { chooseLook } from './textures.js';
-import { fromFor, fromOf, relay } from './leaves.js';
+import { firstOf, fromFor, fromOf, relay } from './leaves.js';
 import { openPdf, samplePages, TONE_V } from './pdfdoc.js';
 import { printedFlip } from './text.js';
 import { GROUPS, ORDERS, layout as arrangeLayout, sortBooks, loadShelves, saveShelves, reconcileShelves, newShelfId, seedManualOrder, orderBetween } from './arrange.js';
@@ -282,7 +282,7 @@ class App {
     let kept = false;
     const r = this.reader;
     const open = r.isOpen && r.meta.id === meta.id;
-    if (meta.cut !== 1 && fromFor(meta) > 1) {
+    if (meta.cut !== 1 && firstOf(fromFor(meta)) > 1) {
       // (you wrote on page 1: it stays inside too)
       const marks = open ? r.ink.marks : await store.getMarks(meta.id).catch(() => new Map());
       if ((marks.get(1) || []).length) {
@@ -1158,8 +1158,8 @@ class App {
       return s;
     };
     const now = Date.now();
-    list.books.forEach((b, i) => {
-      if (away.has(b.id) || !(b.pages > 0) || !(b.w > 0 && b.h > 0)) return;
+    for (const [i, b] of list.books.entries()) {
+      if (away.has(b.id) || !(b.pages > 0) || !(b.w > 0 && b.h > 0)) continue;
       let m = have.get(b.id);
       have.delete(b.id);
       if (!m) {
@@ -1221,8 +1221,11 @@ class App {
         put.add(m);
       }
       // on which side the odd numbers printed in it lie, as the server read them (loadLibrary lays the pages so)
-      if (b.flip != null && m.flip !== b.flip) {
+      const gaps = b.gaps || [];
+      if (b.flip != null && (m.flip !== b.flip || String(m.gaps || []) !== String(gaps))) {
         m.flip = b.flip;
+        m.gaps = gaps;
+        if (!(open && open.id === m.id)) await this.lay(m); // (before the place another device has sent is taken over)
         put.add(m);
       }
       // where you are: the latest, here or there
@@ -1239,7 +1242,7 @@ class App {
         store.heard(m.id, m);
         remote.sendReading(m.id, { spread: m.spread, bookmarks: m.bookmarks, t: m.readAt });
       } else store.heard(m.id, m);
-    });
+    }
     // gone from the server: a book never opened here goes too; one you read here stays
     // gone from the server: a book never opened here goes too, and so does one whose paper still stands elsewhere (in
     // another of its collections); one you read here, and nowhere else, stays

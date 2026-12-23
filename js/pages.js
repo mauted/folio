@@ -4,7 +4,7 @@
 import { canvasTexture } from './textures.js';
 import { clamp } from './anim.js';
 import { canvasToBlob, innerMargin, innerOf, marginTone, openPdf, renderPageToCanvas, renderQueue, TONE_V, toneOf } from './pdfdoc.js';
-import { firstInside, onRight } from './leaves.js';
+import { firstInside, onRight, pageOf, pagesAt } from './leaves.js';
 import * as pagestore from './pagestore.js';
 import * as store from './store.js';
 
@@ -231,11 +231,12 @@ export class Pages {
     if (!this.active || !this.doc || !this.heavy || this.phase !== 'reading' || document.hidden) return;
     const { visit } = this;
     const want = [];
-    const l = 2 * this.s + this.d.from - 1; // (the left-hand page)
-    for (let i = 2; i <= AHEAD; i++) want.push(l + 2 * i, l + 2 * i + 1);
-    want.push(l - 4, l - 3);
+    const { from, pages } = this.d;
+    const pair = (s) => Object.values(pagesAt(from, pages, s)).filter(Boolean);
+    for (let i = 2; i <= AHEAD; i++) want.push(...pair(this.s + i));
+    want.push(...pair(this.s - 2));
     want.forEach((n, i) => {
-      if (n < firstInside(this.d.from) || n > this.d.pages || this.kept.has(n) || this.pages.has(n)) return;
+      if (this.kept.has(n) || this.pages.has(n)) return;
       this.renderPage(n, 10 + i, this.texH, true)
         .then((canvas) => {
           const rec = this.pages.get(n);
@@ -249,20 +250,24 @@ export class Pages {
 
 
   prefetchSpread(s, priority = 1) {
-    const l = 2 * s + this.d.from - 1;
-    const r = l + 1;
+    const { from, pages } = this.d;
+    const at = pageOf(from, pages, s);
+    const open = pagesAt(from, pages, s);
+    const next = pagesAt(from, pages, s + 1);
+    const last = pagesAt(from, pages, s - 1);
     // the place you are at comes first: what was meant for later, or for pages already leafed past, can go
-    renderQueue.cancelWhere((j) => j.ahead || j.page < l - 4 || j.page > r + 4);
+    renderQueue.cancelWhere((j) => j.ahead || j.page < at - 4 || j.page > at + 5);
     clearTimeout(this._ahead);
     this._ahead = setTimeout(() => this.readAhead(), 1800);
     this.ageAhead();
-    this.requestPage(r, priority);
-    this.requestPage(l, priority);
+    const ask = (n, p) => n && this.requestPage(n, p);
+    ask(open.right, priority);
+    ask(open.left, priority);
     // neighbours (what the next turn reveals)
-    this.requestPage(r + 2, priority + 2);
-    this.requestPage(r + 1, priority + 2);
-    this.requestPage(l - 1, priority + 3);
-    this.requestPage(l - 2, priority + 3);
+    ask(next.right, priority + 2);
+    ask(next.left, priority + 2);
+    ask(last.right, priority + 3);
+    ask(last.left, priority + 3);
     if (this.search) this.markFinds();
     this.readyWords();
   }
@@ -278,7 +283,7 @@ export class Pages {
     // page images kept: this spread and two either side (each ≈ 18 MB on the GPU at an iPad's resolution)
     const two = this.texH < 2700; // (one of the larger ones: that many more bytes)
     if (this.pages.size <= (two ? 10 : 7)) return;
-    const l = 2 * this.s + this.d.from - 1;
+    const l = pageOf(this.d.from, this.d.pages, this.s);
     const lo = l - (two ? 4 : 2);
     const hi = l + (two ? 5 : 3);
     for (const [n, rec] of this.pages) {
@@ -299,11 +304,10 @@ export class Pages {
     const glass = this.app.magnifier.enabled ? 1.9 : 1;
     const near = (this.zoom / (this.alone || 1)) * glass;
     const want = Math.round(clamp(this.texH * Math.max(1, near * 0.95), 0, this.texMax));
-    const l = 2 * this.s + this.d.from - 1;
-    this.ink.sharpen(this.zoom * glass > 1.25 ? [l, l + 1] : []);
+    const open = Object.values(this.spreadPages()).filter(Boolean);
+    this.ink.sharpen(this.zoom * glass > 1.25 ? open : []);
     if (want > this.texH * 1.1) {
-      this.requestPage(l, 0, want);
-      this.requestPage(l + 1, 0, want);
+      for (const n of open) this.requestPage(n, 0, want);
     }
   }
 

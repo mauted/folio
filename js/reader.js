@@ -9,7 +9,7 @@ import { BookLight } from './booklight.js';
 import { seedOf } from './years.js';
 import { END_TINT, dressOpenBook, lightUniforms, openBookMaterials } from './bookmats.js';
 import { bindingKind, bindingMaps } from './binding.js';
-import { firstInside, leavesOf, moved, onRight, pageOf, pagesAt, spreadOf, startOf } from './leaves.js';
+import { firstInside, leavesOf, leafOf, moved, movedOne, onRight, pageOf, pagesAt, sidesOf, spreadOf, startOf, turned } from './leaves.js';
 import { FLAG, flagsOf, makeFlagMesh, flagMatrix, flagScreenBox, pickBox } from './markers.js';
 import { applyPaper } from './paper.js';
 import { InkLayer } from './ink.js';
@@ -222,9 +222,7 @@ export class Reader {
         if (this.meta.size / d.pages > 24e3) this.moreHands(); // (pictures of pages, then)
         // your place first, then the pages seen while opening
         this.prefetchSpread(this.sTarget, 0);
-        this.requestPage(d.from + 1, 1);
-        this.requestPage(d.from, 1);
-        this.requestPage(d.from - 1, 1);
+        for (const n of [3, 2, 1]) this.requestPage(n, 1);
         readOutline(doc).then((o) => {
           this.outline = o;
           app.ui.onOutline && app.ui.onOutline(o);
@@ -912,12 +910,10 @@ export class Reader {
 
   /** The two sides of leaf k: page numbers, null for a side with nothing on it. */
   sidesOf(k) {
-    const { from, pages } = this.d;
-    const on = (n) => (n >= firstInside(from) && n <= pages ? n : null);
-    return [on(2 * k + from), on(2 * k + from + 1)];
+    return sidesOf(this.d.from, this.d.pages, k);
   }
   leafWith(n) {
-    return Math.floor((n - this.d.from) / 2);
+    return leafOf(this.d.from, n);
   }
 
   /** The cover has gone outside, or come back in: the pages lie on other leaves now, begun with page `to`. */
@@ -934,8 +930,7 @@ export class Reader {
     this.dropPicked();
     const go = (s, side) => {
       if (!this.solo) return { s: clamp(moved(s, from, to), 0, leavesOf(pages, to)), side };
-      const n = clamp(2 * s + from - 1 + side, firstInside(to), pages);
-      return { s: spreadOf(to, n), side: onRight(to, n) ? 1 : 0 };
+      return movedOne(s, side, from, to, pages);
     };
     const at = go(this.s, this.side);
     if (this.finger) this.finger = go(this.finger.s, this.finger.side);
@@ -946,7 +941,7 @@ export class Reader {
     this.side = this.sideOf(at.s, at.side);
     for (const leaf of this.leafOf.values()) this.releaseLeaf(leaf);
     this.leafOf.clear();
-    if ((to - from) % 2) this.innerSamples = [];
+    if (turned(from, to)) this.innerSamples = [];
     this.layStacks();
     this.applyPaper();
     this.syncFinger();

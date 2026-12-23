@@ -6,7 +6,7 @@ import { LV, NR } from './airleaf.js';
 import { clamp } from './anim.js';
 import { NARC, STATIONS } from './block.js';
 import { TOOL_KIND, inkSettings, makeStroke } from './ink.js';
-import { firstInside } from './leaves.js';
+import { firstInside, pageOf } from './leaves.js';
 import { pdfNames, plain, printedNumbers, BookText, Numbers, boxes, letterAt, wordAt } from './text.js';
 import * as store from './store.js';
 
@@ -219,7 +219,7 @@ export class Words {
   /** A highlighter in hand follows the lines: the words of the open pages are got ready. */
   readyWords() {
     if (!this.text || (!this.search && !this.zoomed && TOOL_KIND[this.tool] !== 'marker')) return;
-    const l = 2 * this.s + this.d.from - 1;
+    const l = pageOf(this.d.from, this.d.pages, this.s);
     for (let n = l - 1; n <= l + 2; n++) this.text.words(n);
   }
 
@@ -230,7 +230,7 @@ export class Words {
     const f = this.search;
     if (f) {
       const s = this.fan ? this.fan.s1 : this.s;
-      const lo = 2 * s + this.d.from - 4;
+      const lo = pageOf(this.d.from, this.d.pages, s) - 3;
       const hi = lo + 7;
       f.hits.forEach((h, i) => {
         if (h.n < lo || h.n > hi) return;

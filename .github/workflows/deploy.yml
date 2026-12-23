@@ -48,7 +48,7 @@ jobs:
         run: |
           for i in $(seq 1 60); do
             curl -fsS http://127.0.0.1:8100/library/index.json > /tmp/folio-index.json || true
-            left=$(python3 -c 'import json; print(sum(1 for b in json.load(open("/tmp/folio-index.json"))["books"] if "flip" not in b))')
+            left=$(python3 -c 'import json; print(sum(1 for b in json.load(open("/tmp/folio-index.json"))["books"] if "gaps" not in b))')
             [ "$left" = 0 ] && break
             echo "$left books still to read"; sleep 10
           done
@@ -61,6 +61,7 @@ jobs:
           source = {'z': 'Zotero', 'g': 'GoodNotes'}
           flips = collections.Counter((source.get(b['id'][0], '?'), b.get('flip', 'unread')) for b in papers.values())
           print('::notice title=flips::' + ', '.join(f'{s} flip {f}: {n}' for (s, f), n in sorted(flips.items(), key=str)))
+          print('::notice title=blank pages::' + f"{sum(1 for b in papers.values() if b.get('gaps'))} books with blanks further in, {sum(len(b.get('gaps') or []) for b in papers.values())} in all, {max((len(b.get('gaps') or []) for b in papers.values()), default=0)} at most in one")
           # shelf sizes without their names (topic names are his)
           shelves = collections.Counter(b['shelf'] for b in books)
           print(f'::notice title=shelves::{len(shelves)} shelves, {len(books)} books; sizes ' + ' '.join(str(n) for n in sorted(shelves.values(), reverse=True)))
@@ -69,5 +70,5 @@ jobs:
           for b in papers.values():
               words = {hashlib.sha1(w.encode()).hexdigest() for w in re.findall(r'[a-z]+', (b['title'] + ' ' + b['author']).lower())}
               if want <= words:
-                  print(f"::notice title=asked-about book::{source.get(b['id'][0])}, {b.get('pages')} pages, flip {b.get('flip', 'unread')}")
+                  print(f"::notice title=asked-about book::{source.get(b['id'][0])}, {b.get('pages')} pages, flip {b.get('flip', 'unread')}, blanks before {b.get('gaps')}")
           PY

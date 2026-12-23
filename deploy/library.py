@@ -3,8 +3,9 @@
 
     GET /                         the app (FOLIO_APP); sw.js comes stamped with the app's version, so that installed
                                   copies take a new one as soon as the checkout changes
-    GET /library/index.json       every book: {"books": [{id, shelf, section, title, author, pages, w, h, size, rev, flip}]}
-                                  (flip 1: the odd numbers printed on its pages stand on the PDF's even pages)
+    GET /library/index.json       every book: {"books": [{id, shelf, section, title, author, pages, w, h, size, rev, flip, gaps}]}
+                                  (flip 1: the odd numbers printed on its pages stand on the PDF's even pages;
+                                  gaps: the pages at which that changes)
                                   (a Zotero paper in a collection: id <paper>.<collection>)
     GET /library/books/<id>.pdf   one book's PDF, when it is opened
     GET /library/state.json       where you are in every book: {id: {spread, bookmarks, t}}
@@ -24,6 +25,7 @@ The index is kept in memory and in FOLIO_CACHE (a writable folder) and brought u
 listing never waits for a scan. A file is only read again when its size or time changes. Reading state lives in
 FOLIO_STATE (writable, apart from the shelves), one small JSON file per book; the latest write wins.
 """
+import collections
 import hashlib
 import io
 import json
@@ -154,54 +156,110 @@ def seen_numbers(page):
     return numbers_in([got.stdout.decode('utf-8', 'replace')])
 
 
-def numbering(pdf, places, read, some=SOME):
+def at_places(pdf, read, places=(0.2, 0.35, 0.5, 0.65, 0.8), some=8):
     """In how many of these places the odd numbers stand on the PDF's odd pages, and in how many on its even ones."""
     n = len(pdf)
     votes = [0, 0]
-    for a in dict.fromkeys(max(0, min(n - some, round(k * n))) for k in places):
-        if max(votes) >= 2 and not min(votes):
-            break  # (two places agree)
-        ahead = {}  # how many pages the PDF's number is ahead of the printed one → on how many pages
+    for a in sorted({max(0, min(n - some, round(k * n))) for k in places}):
+        ahead = collections.Counter()  # how many pages the PDF's number is ahead of the printed one → on how many pages
         for k in range(a, min(n, a + some)):
-            page = pdf[k]
-            try:
-                for v in read(page):
-                    ahead[k + 1 - v] = ahead.get(k + 1 - v, 0) + 1
-            finally:
-                page.close()
+            ahead.update(k + 1 - v for v in read(k))
         most = [max((c for o, c in ahead.items() if o & 1 == side), default=0) for side in (0, 1)]
         if max(most) >= 4 and abs(most[0] - most[1]) >= 2:
             votes[most[1] > most[0]] += 1
     return votes
 
 
-def printed_flip(data):
-    """1 where the odd numbers printed on the pages stand on the PDF's even pages, 0 where on its odd ones, or where
-    there are none: the odd ones belong on the right (js/leaves.js). What is printed says it (in a scan whose
-    text has none, what can be recognised of its pictures), else the PDF's own names for its pages. js/text.js
-    printedFlip does the same for books added on a device, but for the recognising."""
+CHANGE = 6  # what a new numbering must be better by: a chapter's or a line's number that happens to fit is not one
+STRETCH = 8  # pages with their number, for a stretch of the book to count
+
+
+def sides(seen):
+    """seen: the numbers at each page's ends. → [(page, side)]: from that page on the odd numbers stand on the PDF's odd
+    pages (0) or on its even ones (1); [] when no numbering runs through them. The numbering that fits the pages best,
+    changing seldom, as js/text.js printedNumbers finds it."""
+    ahead = collections.Counter(i + 1 - v for i, nums in enumerate(seen) for v in nums)
+    offsets = [None] + [o for o, c in ahead.most_common(16) if c >= 4]
+    score = [0.0] * len(offsets)
+    back = []
+    for i, nums in enumerate(seen):
+        best = max(range(len(offsets)), key=score.__getitem__)
+        came, new = [], []
+        for k, o in enumerate(offsets):
+            change = score[best] - CHANGE > score[k]
+            came.append(best if change else k)
+            base = score[best] - CHANGE if change else score[k]
+            v = 0 if o is None else i + 1 - o
+            new.append(base if o is None else -1e9 if v < 1 else base + (1 if v in nums else -0.35 if nums else 0.001))
+        score = new
+        back.append(came)
+    k = max(range(len(offsets)), key=score.__getitem__)
+    way = [None] * len(seen)
+    for i in range(len(seen) - 1, -1, -1):
+        way[i] = offsets[k]
+        k = back[i][k]
+    runs = []  # [first page, side, pages that bear it out]
+    for i, o in enumerate(way):
+        if o is None:
+            continue
+        if not runs or runs[-1][1] != o & 1:
+            runs.append([i + 1, o & 1, 0])
+        runs[-1][2] += (i + 1 - o) in seen[i]
+    out = []
+    for page, side, fits in runs:
+        if fits >= STRETCH and (not out or out[-1][1] != side):
+            out.append((page, side))
+    return out
+
+
+def printed_sides(data):
+    """How the pages have to lie for the odd numbers printed on them to come on the right (js/leaves.js): flip 1 where
+    they stand on the PDF's even pages, 0 where on its odd ones or where there are none; and gaps, the pages further in
+    at which that changes. What is printed says it (in a scan whose text has none, what can be recognised of its
+    pictures), else the PDF's own names for its pages."""
     pdf = pdfium.PdfDocument(data)
+
+    def reader(how):
+        kept = {}
+
+        def read(k):
+            if k not in kept:
+                page = pdf[k]
+                try:
+                    kept[k] = how(page)
+                finally:
+                    page.close()
+            return kept[k]
+        return read
+
     try:
         n = len(pdf)
-        votes = numbering(pdf, (0.2, 0.35, 0.5, 0.65, 0.8), printed_numbers)
-        if votes[0] == votes[1] and is_scan(pdf[n // 2]):
-            votes = numbering(pdf, (0.3, 0.6, 0.45, 0.75), seen_numbers, 8)
+        read = reader(printed_numbers)
+        votes = at_places(pdf, read, some=SOME)
+        found = sides([read(k) for k in range(n)])
+        if not found and votes[0] == votes[1] and is_scan(pdf[n // 2]):
+            read = reader(seen_numbers)
+            votes = at_places(pdf, read)
+            if min(votes):  # (not the same all through: worth recognising every page)
+                found = sides([read(k) for k in range(n)])
+        if found:
+            return {'flip': found[0][1], 'gaps': [page for page, _ in found[1:]]}
         if votes[0] == votes[1]:
-            names = [pdf.get_page_label(i) for i in range(n)]
-            for i, x in enumerate(names):
-                if re.fullmatch(r'[0-9]{1,5}', x or ''):
-                    votes[(i + 1 - int(x)) & 1] += 1
-        return int(votes[1] > votes[0])
+            for i in range(n):
+                name = pdf.get_page_label(i) or ''
+                if re.fullmatch(r'[0-9]{1,5}', name):
+                    votes[(i + 1 - int(name)) & 1] += 1
+        return {'flip': int(votes[1] > votes[0]), 'gaps': []}
     finally:
         pdf.close()
 
 
-def safe_flip(data):
+def safe_sides(data):
     try:
-        return printed_flip(data)
+        return printed_sides(data)
     except Exception as err:  # (a PDF this reader can't take: its own odd pages lie on the right)
         log.warning('no page numbers read: %s', err)
-        return 0
+        return {'flip': 0, 'gaps': []}
 
 
 YEAR = re.compile(r'^(1[5-9]|20)\d\d[a-z]?$')
@@ -379,19 +437,19 @@ class Library:
             with zipfile.ZipFile(path) as z:
                 data = z.read(info)
             pages, w, h = pdf_facts(data)
-            flip = safe_flip(data)
+            lie = safe_sides(data)
             title, author = zotero_names(os.path.basename(info.filename))
             return {'id': 'z-' + key, 'shelf': 'Zotero', 'section': None, 'title': title, 'author': author,
                     'file': os.path.basename(info.filename), 'pages': pages, 'w': w, 'h': h,
-                    'size': info.file_size, 'rev': rev, 'flip': flip, 'src': [path, info.filename]}
+                    'size': info.file_size, 'rev': rev, **lie, 'src': [path, info.filename]}
         rel = os.path.relpath(path, GOODNOTES)
         folders = os.path.dirname(rel).split(os.sep) if os.path.dirname(rel) else []
         pages, w, h = pdf_facts(path)
         with open(path, 'rb') as f:
-            flip = safe_flip(f.read())
+            lie = safe_sides(f.read())
         return {'id': 'g-' + hashlib.sha1(rel.encode()).hexdigest()[:16], 'shelf': 'GoodNotes',
                 'section': ' / '.join(folders) or None, 'title': os.path.basename(rel)[:-4], 'author': '',
-                'file': os.path.basename(rel), 'pages': pages, 'w': w, 'h': h, 'size': st.st_size, 'rev': rev, 'flip': flip,
+                'file': os.path.basename(rel), 'pages': pages, 'w': w, 'h': h, 'size': st.st_size, 'rev': rev, **lie,
                 'src': [path, None]}
 
     def scan(self):
@@ -403,7 +461,7 @@ class Library:
             except OSError:
                 continue
             old = self.seen.get(path)
-            if old and old[0] == st.st_size and old[1] == int(st.st_mtime) and (not old[2] or 'flip' in old[2]):
+            if old and old[0] == st.st_size and old[1] == int(st.st_mtime) and (not old[2] or 'gaps' in old[2]):
                 found[path] = old
                 continue
             try:

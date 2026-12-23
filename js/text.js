@@ -499,7 +499,7 @@ const SOME = 14; // pages in a row, in each place: enough to tell
 /**
  * Do the odd numbers printed on the pages stand on the PDF's even pages (1), or on its odd ones (0)? They belong on the
  * right (leaves.js). What is printed says it, looked at in a few places; else the PDF's own names for its pages; 0 when
- * there are no numbers. deploy/library.py printed_flip does the same for the library's books.
+ * there are no numbers. For the library's books deploy/library.py printed_sides says it, and where it changes further in.
  */
 export async function printedFlip(doc) {
   const N = doc.numPages;

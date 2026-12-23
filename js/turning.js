@@ -2,6 +2,7 @@
 // over from the spine as one page (bend.js); a hand that takes it by its edge peels it up from where it holds it, a tap
 // turns it, a touch catches it in the air, and landing, its free edge whips over. A jump over many leaves turns them as
 // one block (jump.js). Mixed into Reader (reader.js).
+import { firstOf } from './leaves.js';
 import { clamp, easeInOutSine, lerp, smoothDamp, smoothstep } from './anim.js';
 import { bendLeaf, uncurled } from './bend.js';
 import { BlockShape, NARC, NLAY, layer, layerOf } from './block.js';
@@ -147,7 +148,7 @@ export class Turning {
       keep.add(left);
     }
     // where no leaves lie on a board, you see the endpaper (inside the front board of a scan, that is the PDF's page 2)
-    const own = this.d.from > 2;
+    const own = firstOf(this.d.from) > 2;
     if (left < 0 && own) {
       this.stickDown(this.leafFor(-1), 1);
       keep.add(-1);
