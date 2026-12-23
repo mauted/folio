@@ -33,6 +33,13 @@ export async function readings() {
   }
 }
 
+/** A book's first page as a JPEG, the cover it shows on the shelf (null if the server can't draw it). */
+export async function fetchCover(id) {
+  const res = await fetch(new URL(`covers/${encodeURIComponent(paperOf(id))}.jpg`, BASE), { cache: 'no-store' });
+  if (!res.ok || !/image/i.test(res.headers.get('content-type') || '')) return null;
+  return res.blob();
+}
+
 /** One book's PDF. `onProgress(fraction)` as it comes. */
 export async function fetchBook(id, onProgress) {
   const res = await fetch(new URL(`books/${encodeURIComponent(paperOf(id))}.pdf`, BASE), { cache: 'no-store' });

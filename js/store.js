@@ -159,8 +159,17 @@ export async function dropFile(id) {
   });
 }
 
-export function getCover(id) {
-  return tx(['covers'], 'readonly', (t) => reqP(t.objectStore('covers').get(id))).then((r) => r && r.blob);
+export async function getCover(id) {
+  const kept = await tx(['covers'], 'readonly', (t) => reqP(t.objectStore('covers').get(id))).then((r) => r && r.blob);
+  if (kept || !remote.isRemote(id)) return kept;
+  // a library book: its first page, drawn by the server, kept here from then on
+  const blob = await remote.fetchCover(id).catch(() => null);
+  if (blob)
+    await tx(['covers'], 'readwrite', (t) => {
+      t.objectStore('covers').put({ id, blob });
+      commit(t);
+    }).catch(() => {});
+  return blob;
 }
 
 export async function deleteBook(id) {
