@@ -42,7 +42,8 @@ tailscale serve --bg --https=8443 http://127.0.0.1:8100
 Open `https://<machine>.<tailnet>.ts.net:8443/`, and on a phone Share → Add to Home Screen. HTTPS comes only from
 `tailscale serve`, so it is reachable over the tailnet alone. Never `funnel`.
 
-Updating: `git pull`, then `docker compose up -d --build` if `deploy/` changed (the app itself is read from the
+Deploying: a push to `main` deploys by itself (`.github/workflows/deploy.yml`, on a self-hosted runner on the host:
+`scripts/install-folio-runner.sh` sets it up once). By hand: `git pull`, then `docker compose up -d --build` if `deploy/` changed (the app itself is read from the
 checkout, so a pull is enough for it). The service stamps `sw.js` with a hash of the app's files, so every device
 picks up the new version by itself the next time Folio comes to the front (at once on the shelf, or when the open
 book is closed).

@@ -1,0 +1,43 @@
+name: Deploy Folio
+
+# A push to main puts Folio live on mautedpc: the checkout there (~/code/folio) is brought up to main, the library
+# service is rebuilt if it changed, and it must answer before the run passes. The host's deploy/.env, the state
+# folder and the cache volume are left as they are. One-time runner setup: scripts/install-folio-runner.sh.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: folio-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy-mautedpc:
+    name: Deploy to mautedpc
+    runs-on: [self-hosted, mautedpc, folio]
+    timeout-minutes: 15
+    steps:
+      - name: Bring ~/code/folio up to main
+        run: |
+          cd ~/code/folio
+          git fetch origin main
+          git merge --ff-only "${GITHUB_SHA}"
+          git log --oneline -1
+
+      - name: Start the library service
+        run: |
+          cd ~/code/folio/deploy
+          test -f .env || { echo "deploy/.env is missing on the host"; exit 1; }
+          docker compose up -d --build --remove-orphans
+
+      - name: Check it answers
+        run: |
+          for i in $(seq 1 45); do
+            if curl -fsS -o /dev/null http://127.0.0.1:8100/library/index.json; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8100/library/index.json | python3 -c 'import sys, json, collections; b = json.load(sys.stdin)["books"]; print(len(b), "books", dict(collections.Counter(x["shelf"] for x in b)))'
+          curl -fsS http://127.0.0.1:8100/sw.js | grep -m1 "const VERSION"
+          curl -fsS -o /dev/null http://127.0.0.1:8100/
