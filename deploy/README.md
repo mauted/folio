@@ -2,9 +2,12 @@
 
 One small service, `library.py`, serves the app and its library:
 
-- **Shelves, read in place:** Zotero's WebDAV store (`<KEY>.zip`, the PDF inside each zip is the book, named from
-  Zotero's `Author - Year - Title.pdf`) and GoodNotes' backup folder (its folders are sections). Both are mounted
-  read-only; nothing is copied.
+- **Shelves, read in place:** Zotero's WebDAV store (`<KEY>.zip`, the PDF inside each zip is the book) and GoodNotes'
+  backup folder (its folders are sections). Both are mounted read-only; nothing is copied.
+- **Zotero's collections as sections:** with a read-only Zotero API key, the service reads your collections and items
+  from Zotero's Web API (checked every couple of minutes, fetched again only when the library changed). A paper stands
+  in each of its collections, sharing one PDF, page and ink; papers in none stand under Unfiled; titles and authors
+  are Zotero's. Without a key, the Zotero shelf is one list named from the files (`Author - Year - Title.pdf`).
 - **An index that loads at once:** `/library/index.json` lists every book with its pages and page shape, kept in
   memory and in a cache, and brought up to date in the background (a file is read again only when it changes).
 - **A book's PDF only when it's opened:** `/library/books/<id>.pdf`. The browser keeps the books you have opened,
@@ -26,6 +29,8 @@ FOLIO_STATE_DIR=/path/to/folio-state   # writable; keep it (reading positions an
 FOLIO_PORT=8100                         # bound to 127.0.0.1 only
 FOLIO_UID=1000                          # a user that can read both folders and write the state folder
 FOLIO_GID=1000
+ZOTERO_USER_ID=1234567                  # optional: zotero.org → Settings → Security, "Your user ID"
+ZOTERO_API_KEY=…                        # optional: a key there with "Allow library access" only (read-only)
 ```
 
 ```

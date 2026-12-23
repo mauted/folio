@@ -80,12 +80,16 @@ export function listBooks() {
 const commit = (t) => t.commit && t.commit();
 
 // what the server last heard of where you are in each of its books (so that only a change is sent, as of now)
+// A library book's file and ink are kept under its paper (remote.paperOf), shared by the copies of a Zotero paper that
+// stand in several collections.
+const keyOf = (id) => (remote.isRemote(id) ? remote.paperOf(id) : id);
+
 // A library book's `readOf` is where you were at `readAt` (ms): a change moves both, and goes to the server once main.js
 // has met the server's view of the book (heard), so that nothing stale overwrites what another device sent meanwhile.
 const told = new Map();
 export const readingOf = (b) => `${b.spread || 0}|${(b.bookmarks || []).join(',')}`;
 export function heard(id, reading) {
-  told.set(id, readingOf(reading));
+  told.set(keyOf(id), readingOf(reading));
 }
 
 export function putBook(book) {
@@ -95,8 +99,9 @@ export function putBook(book) {
       if (book.readOf != null) book.readAt = Date.now();
       book.readOf = now;
     }
-    if (told.has(book.id) && told.get(book.id) !== now) {
-      told.set(book.id, now);
+    const key = keyOf(book.id);
+    if (told.has(key) && told.get(key) !== now) {
+      told.set(key, now);
       remote.sendReading(book.id, { spread: book.spread, bookmarks: book.bookmarks, t: book.readAt });
     }
   }
@@ -125,11 +130,11 @@ export async function addBook(book, fileBlob, coverBlob) {
 
 /** The book's PDF if it is on this device. */
 export function getFile(id) {
-  return tx(['files'], 'readonly', (t) => reqP(t.objectStore('files').get(id))).then((r) => r && r.blob);
+  return tx(['files'], 'readonly', (t) => reqP(t.objectStore('files').get(keyOf(id)))).then((r) => r && r.blob);
 }
 
 export function hasFile(id) {
-  return tx(['files'], 'readonly', (t) => reqP(t.objectStore('files').count(id))).then((n) => n > 0);
+  return tx(['files'], 'readonly', (t) => reqP(t.objectStore('files').count(keyOf(id)))).then((n) => n > 0);
 }
 
 /** The book's PDF, fetched from the library (and kept) the first time it is wanted. */
@@ -138,7 +143,7 @@ export async function fetchFile(meta, onProgress) {
   if (kept || !remote.isRemote(meta.id)) return kept;
   const blob = await remote.fetchBook(meta.id, onProgress);
   await tx(['files'], 'readwrite', (t) => {
-    t.objectStore('files').put({ id: meta.id, blob });
+    t.objectStore('files').put({ id: keyOf(meta.id), blob });
     commit(t);
   });
   return blob;
@@ -149,7 +154,7 @@ export async function dropFile(id) {
   drop(id);
   dropText(id);
   await tx(['files', 'covers'], 'readwrite', (t) => {
-    t.objectStore('files').delete(id);
+    t.objectStore('files').delete(keyOf(id));
     t.objectStore('covers').delete(id);
   });
 }
@@ -161,12 +166,17 @@ export function getCover(id) {
 export async function deleteBook(id) {
   drop(id);
   dropText(id);
-  const keys = await tx(['marks'], 'readonly', (t) =>
-    reqP(t.objectStore('marks').index('bookId').getAllKeys(IDBKeyRange.only(id))),
-  );
+  const key = keyOf(id);
+  // (another copy of the same paper still stands: its file and ink stay for it)
+  const others = key !== id || remote.isRemote(id)
+    ? (await tx(['books'], 'readonly', (t) => reqP(t.objectStore('books').getAllKeys()))).some((k) => k !== id && keyOf(k) === key)
+    : false;
+  const keys = others
+    ? []
+    : await tx(['marks'], 'readonly', (t) => reqP(t.objectStore('marks').index('bookId').getAllKeys(IDBKeyRange.only(key))));
   return tx(['books', 'files', 'covers', 'marks'], 'readwrite', (t) => {
     t.objectStore('books').delete(id);
-    t.objectStore('files').delete(id);
+    if (!others) t.objectStore('files').delete(key);
     t.objectStore('covers').delete(id);
     const m = t.objectStore('marks');
     for (const k of keys) m.delete(k);
@@ -174,6 +184,7 @@ export async function deleteBook(id) {
 }
 
 export async function getMarks(bookId) {
+  bookId = keyOf(bookId);
   let rows = await tx(['marks'], 'readonly', (t) =>
     reqP(t.objectStore('marks').index('bookId').getAll(IDBKeyRange.only(bookId))),
   );
@@ -184,6 +195,7 @@ export async function getMarks(bookId) {
 }
 
 export function putMarks(bookId, page, strokes, when = Date.now()) {
+  bookId = keyOf(bookId);
   const key = `${bookId}|${page}`;
   if (remote.isRemote(bookId)) remote.sendMarks(bookId, page, strokes || [], when);
   return tx(['marks'], 'readwrite', (t) => {

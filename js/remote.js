@@ -5,6 +5,8 @@
 
 const BASE = new URL('library/', location.href);
 export const isRemote = (id) => /^[a-z]-/.test(id || '');
+/** A Zotero paper stands once in each of its collections (<paper>.<collection>); its PDF, page and ink are the paper's. */
+export const paperOf = (id) => String(id).split('.')[0];
 
 async function json(path, init) {
   const res = await fetch(new URL(path, BASE), { cache: 'no-store', ...init });
@@ -33,7 +35,7 @@ export async function readings() {
 
 /** One book's PDF. `onProgress(fraction)` as it comes. */
 export async function fetchBook(id, onProgress) {
-  const res = await fetch(new URL(`books/${encodeURIComponent(id)}.pdf`, BASE), { cache: 'no-store' });
+  const res = await fetch(new URL(`books/${encodeURIComponent(paperOf(id))}.pdf`, BASE), { cache: 'no-store' });
   if (!res.ok) throw new Error(`The library has no such book (${res.status})`);
   const total = +res.headers.get('content-length') || 0;
   if (!onProgress || !total || !res.body) return new Blob([await res.blob()], { type: 'application/pdf' });
@@ -51,7 +53,7 @@ export async function fetchBook(id, onProgress) {
 
 /** A book's ink as the server has it: Map(page → { strokes, t }). */
 export async function marks(id) {
-  const m = await json(`marks/${encodeURIComponent(id)}`);
+  const m = await json(`marks/${encodeURIComponent(paperOf(id))}`);
   return new Map(Object.entries(m).map(([p, v]) => [+p, v]));
 }
 
@@ -87,11 +89,11 @@ export async function flush() {
 }
 
 export function sendReading(id, { spread, bookmarks, t }) {
-  send(`state/${encodeURIComponent(id)}`, { spread: spread || 0, bookmarks: bookmarks || [], t });
+  send(`state/${encodeURIComponent(paperOf(id))}`, { spread: spread || 0, bookmarks: bookmarks || [], t });
 }
 
 export function sendMarks(id, page, strokes, t) {
-  send(`marks/${encodeURIComponent(id)}/${page}`, { strokes, t }, 800);
+  send(`marks/${encodeURIComponent(paperOf(id))}/${page}`, { strokes, t }, 800);
 }
 
 // ------------------------------------------------------------------ books you put away

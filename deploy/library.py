@@ -3,6 +3,7 @@
 
     GET /                         the app (FOLIO_APP)
     GET /library/index.json       every book: {"books": [{id, shelf, section, title, author, pages, w, h, size, rev}]}
+                                  (a Zotero paper in a collection: id <paper>.<collection>)
     GET /library/books/<id>.pdf   one book's PDF, when it is opened
     GET /library/state.json       where you are in every book: {id: {spread, bookmarks, t}}
     PUT /library/state/<id>       {spread, bookmarks, t}: kept if newer than what is there (t: ms since 1970)
@@ -12,6 +13,10 @@
 Shelves are read-only folders, given as environment variables:
     FOLIO_ZOTERO     Zotero's WebDAV store: <KEY>.zip (+ <KEY>.prop); the PDF inside each zip is the book
     FOLIO_GOODNOTES  GoodNotes' backup folder: its PDFs, its folders as sections
+
+With ZOTERO_USER_ID and ZOTERO_API_KEY (a read-only key), Zotero's collections are sections too, read from the Zotero
+Web API: a paper stands in each of its collections (one book per collection, ids <paper>.<collection>, sharing the
+paper's PDF, page and ink) and papers in none under Unfiled; titles and authors come from the items themselves.
 
 The index is kept in memory and in FOLIO_CACHE (a writable folder) and brought up to date in the background, so a
 listing never waits for a scan. A file is only read again when its size or time changes. Reading state lives in
@@ -29,6 +34,7 @@ import shutil
 import statistics
 import threading
 import time
+import urllib.request
 import zipfile
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -41,7 +47,9 @@ GOODNOTES = os.environ.get('FOLIO_GOODNOTES', '')
 CACHE = os.environ.get('FOLIO_CACHE', '/cache')
 STATE = os.environ.get('FOLIO_STATE', '/state')
 PORT = int(os.environ.get('FOLIO_PORT', '8080'))
-RESCAN = int(os.environ.get('FOLIO_RESCAN', '120'))  # seconds between looks at the folders
+RESCAN = int(os.environ.get('FOLIO_RESCAN', '120'))  # seconds between looks at the folders (and at Zotero)
+ZOTERO_USER = os.environ.get('ZOTERO_USER_ID', '').strip()
+ZOTERO_KEY = os.environ.get('ZOTERO_API_KEY', '').strip()
 
 log = logging.getLogger('folio')
 mimetypes.add_type('application/javascript', '.mjs')
@@ -102,6 +110,80 @@ def zip_pdf(path):
         return max(pdfs, key=lambda i: i.file_size) if pdfs else None
 
 
+# ------------------------------------------------------------------ Zotero's collections
+class Collections:
+    """attachment key → {'in': [(collection key, path)], 'title', 'author'}, from the Zotero Web API (read only)."""
+
+    API = 'https://api.zotero.org'
+
+    def __init__(self):
+        self.file = os.path.join(CACHE, 'zotero.json')
+        self.version = None
+        self.of = {}
+        try:
+            with open(self.file) as f:
+                saved = json.load(f)
+            self.version, self.of = saved['version'], saved['of']
+        except (OSError, ValueError, KeyError):
+            pass
+
+    def _get(self, path):
+        req = urllib.request.Request(f'{self.API}/users/{ZOTERO_USER}/{path}', headers={
+            'Zotero-API-Key': ZOTERO_KEY, 'Zotero-API-Version': '3', 'User-Agent': 'folio-library'})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read()), r.headers
+
+    def _all(self, path):
+        out, start = [], 0
+        while True:
+            page, headers = self._get(f'{path}?limit=100&start={start}&format=json')
+            out += page
+            start += len(page)
+            if not page or start >= int(headers.get('Total-Results', start)):
+                return out
+
+    def refresh(self):
+        if not (ZOTERO_USER and ZOTERO_KEY):
+            return
+        _, headers = self._get('items?limit=1&format=versions')
+        version = headers.get('Last-Modified-Version')
+        if version and version == self.version:
+            return
+        cols = {c['key']: c['data'] for c in self._all('collections')}
+
+        def path(key, seen=()):
+            c = cols.get(key)
+            if not c or key in seen:
+                return []
+            up = c.get('parentCollection')
+            return (path(up, seen + (key,)) if up else []) + [c['name']]
+
+        items = {i['key']: i['data'] for i in self._all('items')}
+        of = {}
+        for key, d in items.items():
+            if d.get('itemType') != 'attachment':
+                continue
+            parent = items.get(d.get('parentItem')) or d  # (a file of its own, outside any item)
+            creators = [c.get('lastName') or c.get('name') or '' for c in parent.get('creators', [])]
+            creators = [c for c in creators if c]
+            of[key] = {
+                'in': sorted(((k, ' / '.join(path(k))) for k in parent.get('collections', []) if k in cols),
+                             key=lambda kp: kp[1].lower()),
+                'title': parent.get('title') or '',
+                'author': (creators[0] + (' et al.' if len(creators) > 2 else f' and {creators[1]}' if len(creators) == 2 else ''))
+                if creators else '',
+            }
+        self.version, self.of = version, of
+        os.makedirs(CACHE, exist_ok=True)
+        with open(self.file + '.part', 'w') as f:
+            json.dump({'version': version, 'of': of}, f)
+        os.replace(self.file + '.part', self.file)
+        log.info('zotero: %d collections, %d attachments', len(cols), len(of))
+
+
+ZOTERO_COLLECTIONS = Collections()
+
+
 # ------------------------------------------------------------------ the index
 class Library:
     def __init__(self):
@@ -119,7 +201,17 @@ class Library:
     def listing(self):
         with self.lock:
             books = [{k: v for k, v in b.items() if k != 'src'} for b in self.books.values()]
-        return {'books': sorted(books, key=lambda b: (b['shelf'], b['section'] or '', b['title'].lower()))}
+        of = ZOTERO_COLLECTIONS.of if (ZOTERO_USER and ZOTERO_KEY) else None
+        out = []
+        for b in books:
+            if b['shelf'] != 'Zotero' or of is None:
+                out.append(b)
+                continue
+            z = of.get(b['id'][2:], {})
+            named = {'title': z.get('title') or b['title'], 'author': z.get('author') or b['author']}
+            for col, where in z.get('in') or [('unfiled', 'Unfiled')]:
+                out.append({**b, **named, 'id': f"{b['id']}.{col}", 'section': where})
+        return {'books': sorted(out, key=lambda b: (b['shelf'], b['section'] or '', b['title'].lower()))}
 
     def book(self, bid):
         with self.lock:
@@ -201,11 +293,16 @@ class Library:
                 self.scan()
             except Exception:
                 log.exception('scan')
+            try:
+                ZOTERO_COLLECTIONS.refresh()
+            except Exception as err:  # (offline, or the key: the collections as last read stay)
+                log.warning('zotero: %s', err)
             time.sleep(RESCAN)
 
 
 # ------------------------------------------------------------------ reading state
-ID = r'[a-z]-[A-Za-z0-9]+'
+ID = r'[a-z]-[A-Za-z0-9]+'  # a paper (where you are, ink)
+COPY = r'[a-z]-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)?'  # a book on a shelf: a paper, or a paper in one collection
 MAX_BODY = 8 << 20
 
 
@@ -294,7 +391,7 @@ class Handler(SimpleHTTPRequestHandler):
         m = re.fullmatch(r'/library/marks/(%s)' % ID, path)
         if m:
             return self.send_json(STATES.marks(m.group(1)))
-        m = re.fullmatch(r'/library/books/(%s)\.pdf' % ID, path)
+        m = re.fullmatch(r'/library/books/(%s)\.pdf' % COPY, path)
         if m:
             return self.send_book(m.group(1))
         if path.startswith('/library/') or path.startswith('/deploy/') or '/.' in posixpath.normpath(path):
@@ -332,7 +429,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_book(self, bid):
-        book = LIB.book(bid)
+        book = LIB.book(bid.split('.')[0])
         if not book:
             return self.send_error(HTTPStatus.NOT_FOUND)
         path, entry = book['src']

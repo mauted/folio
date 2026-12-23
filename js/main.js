@@ -250,7 +250,7 @@ class App {
       if (['#e58a6a', '#9fd0c0'].includes(m.look.accent)) m.look.accent = '#d9ab5f';
     }
     if (retype.length) store.putBooks(retype).catch((e) => console.warn('retype', e));
-    this.marks = await store.countMarks().catch(() => new Map());
+    this.marks = this.markCounts(await store.countMarks().catch(() => new Map()));
     const laid = [];
     for (const m of this.metas) if (await this.lay(m)) laid.push(m);
     if (laid.length) store.putBooks(laid).catch((e) => console.warn('lay', e));
@@ -447,7 +447,7 @@ class App {
         this.libraryDirty = true;
         return;
       }
-      if (patch.order === 'marked') this.marks = await store.countMarks().catch(() => this.marks);
+      if (patch.order === 'marked') this.marks = this.markCounts(await store.countMarks().catch(() => null)) || this.marks;
       const cur = this.currentMeta();
       this.arrange(cur && cur.id, { animate: true });
     }
@@ -1163,7 +1163,7 @@ class App {
         put.add(m);
       }
       // where you are: the latest, here or there
-      const r = reads && reads[b.id];
+      const r = reads && reads[remote.paperOf(b.id)];
       const theirs = r ? r.t : 0;
       if (theirs > (m.readAt || 0) && !(open && open.id === m.id)) {
         m.spread = Math.max(0, Math.min(r.spread || 0, m.pages));
@@ -1178,8 +1178,11 @@ class App {
       } else store.heard(m.id, m);
     });
     // gone from the server: a book never opened here goes too; one you read here stays
+    // gone from the server: a book never opened here goes too, and so does one whose paper still stands elsewhere (in
+    // another of its collections); one you read here, and nowhere else, stays
+    const listed = new Set(list.books.map((b) => remote.paperOf(b.id)));
     const gone = [];
-    for (const m of have.values()) if (!(await store.hasFile(m.id))) gone.push(m);
+    for (const m of have.values()) if (listed.has(remote.paperOf(m.id)) || !(await store.hasFile(m.id))) gone.push(m);
     // copies the first version of this library made on the device (Dec 2026), now on the shelves as library books
     gone.push(...this.metas.filter((m) => m.serverPath && !(open && open.id === m.id)));
     try {
@@ -1203,6 +1206,13 @@ class App {
     if (this.reader.isOpen) this.libraryDirty = true;
     else await this.loadLibrary(this.currentMeta() && this.currentMeta().id);
     if (added) this.ui.toast(`${added} book${added === 1 ? '' : 's'} from your library`, 3200);
+  }
+
+  /** Pages with ink per book: a library paper's ink counts for each of its copies. */
+  markCounts(byKey) {
+    if (!byKey) return null;
+    for (const m of this.metas) if (remote.isRemote(m.id) && !byKey.has(m.id)) byKey.set(m.id, byKey.get(remote.paperOf(m.id)) || 0);
+    return byKey;
   }
 
   /** A book's PDF, from this device or (the first time) from the library, saying how far it has come. */

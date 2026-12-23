@@ -15,6 +15,8 @@ services:
       FOLIO_GOODNOTES: /shelves/goodnotes
       FOLIO_CACHE: /cache
       FOLIO_STATE: /state
+      ZOTERO_USER_ID: ${ZOTERO_USER_ID:-}         # with a read-only key: Zotero's collections as sections
+      ZOTERO_API_KEY: ${ZOTERO_API_KEY:-}
     volumes:
       - ..:/srv/folio:ro                          # the app: this checkout
       - ${ZOTERO_DIR}:/shelves/zotero:ro          # Zotero's WebDAV store (<KEY>.zip)
