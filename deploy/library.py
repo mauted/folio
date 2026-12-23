@@ -3,11 +3,9 @@
 
     GET /                         the app (FOLIO_APP); sw.js comes stamped with the app's version, so that installed
                                   copies take a new one as soon as the checkout changes
-    GET /library/index.json       every book: {"books": [{id, shelf, section, title, author, pages, w, h, size, rev, cut}]}
-                                  (cut: with page 1 as the cover, the page the leaves begin with, 2 or 3)
+    GET /library/index.json       every book: {"books": [{id, shelf, section, title, author, pages, w, h, size, rev}]}
                                   (a Zotero paper in a collection: id <paper>.<collection>)
     GET /library/books/<id>.pdf   one book's PDF, when it is opened
-    GET /library/covers/<id>.jpg  its first page as a small picture, the book's cover on the shelf (drawn once, kept)
     GET /library/state.json       where you are in every book: {id: {spread, bookmarks, t}}
     PUT /library/state/<id>       {spread, bookmarks, t}: kept if newer than what is there (t: ms since 1970)
     GET /library/marks/<id>       a book's ink: {page: {strokes, t}}
@@ -44,11 +42,6 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 from pypdf import PdfReader
 
-try:  # (without it, books are bound in stamped cloth)
-    import pypdfium2 as pdfium
-except ImportError:  # pragma: no cover
-    pdfium = None
-
 APP = os.environ.get('FOLIO_APP', '/srv/folio')
 ZOTERO = os.environ.get('FOLIO_ZOTERO', '')
 GOODNOTES = os.environ.get('FOLIO_GOODNOTES', '')
@@ -83,14 +76,6 @@ def pdf_facts(data_or_path):
         return int(pages['/Count']), round(abs(x1 - x0), 2), round(abs(y1 - y0), 2)
 
 
-def safe_cut(data):
-    try:
-        return cover_cut(data)
-    except Exception as err:
-        log.info('no cover cut: %s', err)
-        return None
-
-
 def page_shapes(r):
     n = len(r.pages)
     at = [0] if n < 4 else sorted({round(k * (n - 1)) for k in (0.12, 0.25, 0.38, 0.5, 0.62, 0.75, 0.88)})
@@ -103,73 +88,6 @@ def page_shapes(r):
         shapes.append((w, h))
     w, h = sorted(shapes, key=lambda s: s[0] / s[1])[len(shapes) // 2]
     return n, round(w, 2), round(h, 2)
-
-
-SOME = 14  # pages in a row, in two places: enough to tell
-_NUM_LINE = re.compile(r'^[\[(\u2014\u2013\-\s]*(\d{1,4})[\])\u2014\u2013\-\s.]*$')
-
-
-def _printed(text):
-    """The numbers printed at the top or bottom of a page (its first and last two lines)."""
-    lines = [x.strip() for x in (text or '').replace('\r', '\n').split('\n') if x.strip()]
-    out = set()
-    for i, x in enumerate(lines):
-        if 1 < i < len(lines) - 2:
-            continue
-        m = _NUM_LINE.match(x)
-        found = [m.group(1)] if m else [g for g in (re.match(r'^(\d{1,4})(?=\s|$)', x), re.search(r'(?:^|\s)(\d{1,4})$', x)) if g]
-        for v in found:
-            v = int(v if isinstance(v, str) else v.group(1))
-            if 0 < v < 5000:
-                out.add(v)
-    return out
-
-
-def cover_cut(data):
-    """Page 1 is the cover: does the inside begin with page 3 (odd numbers in print on the PDF's odd pages, or a scan,
-    whose page 2 is the cover's back) or with page 2 (a cover put before a typeset book)? js/text.js coverCut, on the
-    server, so a book is laid right before it is ever opened."""
-    if pdfium is None:
-        return None
-    pdf = pdfium.PdfDocument(data)
-    try:
-        n = len(pdf)
-        if n < 3:
-            return n
-        votes = [0, 0]  # odd numbers on the PDF's odd pages, on its even ones
-        try:
-            labels = [pdf.get_page_label(i) for i in range(n)]
-            if not all(x == str(i + 1) for i, x in enumerate(labels)) and sum(1 for x in labels if x) >= n / 2:
-                for i, x in enumerate(labels):
-                    if x.isdigit():
-                        votes[(i + 1 - int(x)) & 1] += 1
-        except Exception:
-            pass
-        chars = 0
-        if votes[0] == votes[1]:
-            for place in (0.35, 0.65):
-                a = max(0, min(n - SOME, round(place * n)))
-                offsets = {}
-                spoken = 0
-                for k in range(a, min(n, a + SOME)):
-                    page = pdf[k]
-                    tp = page.get_textpage()
-                    text = tp.get_text_bounded()
-                    tp.close()
-                    page.close()
-                    chars += len(text.strip())
-                    nums = _printed(text)
-                    spoken += bool(nums)
-                    for v in nums:
-                        offsets[k + 1 - v] = offsets.get(k + 1 - v, 0) + 1
-                best = max(offsets.items(), key=lambda o: o[1], default=None)
-                if best and best[1] >= 4 and spoken >= 5:
-                    votes[best[0] & 1] += 1
-        if votes[0] != votes[1]:
-            return 3 if votes[0] > votes[1] else 2
-        return 3 if chars < 200 else 2  # (a scan: pictures of pages, hardly any text)
-    finally:
-        pdf.close()
 
 
 YEAR = re.compile(r'^(1[5-9]|20)\d\d[a-z]?$')
@@ -323,17 +241,14 @@ class Library:
             with zipfile.ZipFile(path) as z:
                 data = z.read(info)
             pages, w, h = pdf_facts(data)
-            cut = safe_cut(data)
             title, author = zotero_names(os.path.basename(info.filename))
-            return {'id': 'z-' + key, 'cut': cut, 'shelf': 'Zotero', 'section': None, 'title': title, 'author': author,
+            return {'id': 'z-' + key, 'shelf': 'Zotero', 'section': None, 'title': title, 'author': author,
                     'file': os.path.basename(info.filename), 'pages': pages, 'w': w, 'h': h,
                     'size': info.file_size, 'rev': rev, 'src': [path, info.filename]}
         rel = os.path.relpath(path, GOODNOTES)
         folders = os.path.dirname(rel).split(os.sep) if os.path.dirname(rel) else []
         pages, w, h = pdf_facts(path)
-        with open(path, 'rb') as f:
-            cut = safe_cut(f.read())
-        return {'id': 'g-' + hashlib.sha1(rel.encode()).hexdigest()[:16], 'shelf': 'GoodNotes', 'cut': cut,
+        return {'id': 'g-' + hashlib.sha1(rel.encode()).hexdigest()[:16], 'shelf': 'GoodNotes',
                 'section': ' / '.join(folders) or None, 'title': os.path.basename(rel)[:-4], 'author': '',
                 'file': os.path.basename(rel), 'pages': pages, 'w': w, 'h': h, 'size': st.st_size, 'rev': rev,
                 'src': [path, None]}
@@ -347,7 +262,7 @@ class Library:
             except OSError:
                 continue
             old = self.seen.get(path)
-            if old and old[0] == st.st_size and old[1] == int(st.st_mtime) and (not old[2] or 'cut' in old[2]):
+            if old and old[0] == st.st_size and old[1] == int(st.st_mtime):
                 found[path] = old
                 continue
             try:
@@ -501,9 +416,6 @@ class Handler(SimpleHTTPRequestHandler):
         m = re.fullmatch(r'/library/books/(%s)\.pdf' % COPY, path)
         if m:
             return self.send_book(m.group(1))
-        m = re.fullmatch(r'/library/covers/(%s)\.jpg' % COPY, path)
-        if m:
-            return self.send_cover(m.group(1))
         if path.startswith('/library/') or path.startswith('/deploy/') or '/.' in posixpath.normpath(path):
             return self.send_error(HTTPStatus.NOT_FOUND)
         return super().do_GET()
@@ -547,26 +459,6 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_cover(self, bid):
-        book = LIB.book(bid.split('.')[0])
-        if not book:
-            return self.send_error(HTTPStatus.NOT_FOUND)
-        try:
-            out = cover_of(book)
-        except Exception as err:  # a PDF its renderer can't draw: the shelf stamps a cover instead
-            log.warning('no cover for %s: %s', book['id'], err)
-            out = None
-        if not out:
-            return self.send_error(HTTPStatus.NOT_FOUND)
-        with open(out, 'rb') as f:
-            body = f.read()
-        self.send_response(HTTPStatus.OK)
-        self.send_header('Content-Type', 'image/jpeg')
-        self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store')
-        self.end_headers()
-        self.wfile.write(body)
-
     def send_book(self, bid):
         book = LIB.book(bid.split('.')[0])
         if not book:
@@ -594,51 +486,6 @@ class Handler(SimpleHTTPRequestHandler):
             src.close()
             if z:
                 z.close()
-
-
-COVER_W = 600  # pixels across: enough for a shelf, a few tens of KB
-_cover_locks = {}
-_cover_guard = threading.Lock()
-
-
-def cover_of(book):
-    """The path of a book's first page as a JPEG, drawn now if it hasn't been for this revision of the file."""
-    if pdfium is None:
-        return None
-    folder = os.path.join(CACHE, 'covers')
-    out = os.path.join(folder, f"{book['id']}-{book['rev']}.jpg")
-    if os.path.exists(out):
-        return out
-    with _cover_guard:
-        lock = _cover_locks.setdefault(book['id'], threading.Lock())
-    with lock:
-        if os.path.exists(out):
-            return out
-        path, entry = book['src']
-        if entry:
-            with zipfile.ZipFile(path) as z:
-                data = z.read(entry)
-        else:
-            with open(path, 'rb') as f:
-                data = f.read()
-        pdf = pdfium.PdfDocument(data)
-        try:
-            page = pdf[0]
-            w = page.get_width() or 1
-            img = page.render(scale=COVER_W / w).to_pil().convert('RGB')
-            page.close()
-        finally:
-            pdf.close()
-        os.makedirs(folder, exist_ok=True)
-        for old in os.listdir(folder):  # (an older drawing of the same book goes)
-            if old.startswith(book['id'] + '-'):
-                try:
-                    os.remove(os.path.join(folder, old))
-                except OSError:
-                    pass
-        img.save(out + '.part', 'JPEG', quality=84, optimize=True)
-        os.replace(out + '.part', out)
-        return out
 
 
 def main():

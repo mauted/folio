@@ -1145,7 +1145,7 @@ class App {
     const open = this.reader.isOpen ? this.reader.meta : null;
     const put = new Set();
     const renewed = [];
-    const covered = [];
+    const relaid = [];
     const shelfNamed = (name) => {
       let s = this.shelves.find((x) => x.name.toLowerCase() === name.toLowerCase());
       if (!s) {
@@ -1196,17 +1196,13 @@ class App {
         m.remote = { rev: renewed.includes(m) || m.remote.rev === b.rev ? b.rev : m.remote.rev, title: b.title, author: b.author };
         put.add(m);
       }
-      // its first page is its cover, and the leaves begin behind it as in a printed book (a choice made in Details stays)
-      if (!m.coverAuto) {
-        m.coverAuto = 1;
-        m.look = { ...m.look, coverMode: 'image' };
-        if (m.cut == null && (b.cut === 2 || b.cut === 3)) m.cut = b.cut;
-        if (this.metas.includes(m)) covered.push(m);
-        else if (fromFor(m) > 1) m.from = fromFor(m); // (a new book: no place in it to move yet)
-        put.add(m);
-      } else if (m.cut == null && (b.cut === 2 || b.cut === 3) && m.look.coverMode === 'image' && !(open && open.id === m.id)) {
-        m.cut = b.cut; // (what the server found out since)
-        covered.push(m);
+      // (a picture cover a short-lived version gave every library book, Dec 23 2026: stamped again)
+      if (m.coverAuto) {
+        delete m.coverAuto;
+        delete m.cut;
+        m.look = { ...m.look, coverMode: 'cloth' };
+        if (this.metas.includes(m)) relaid.push(m);
+        else delete m.from;
         put.add(m);
       }
       // where you are: the latest, here or there
@@ -1236,13 +1232,16 @@ class App {
       localStorage.removeItem('folio-server-taken');
     } catch {}
     for (const m of renewed) await store.dropFile(m.id);
-    for (const m of covered) {
+    // books laid from page 2 before: odd pages back on the right
+    for (const m of this.metas) if (fromOf(m) === 2 && !relaid.includes(m)) relaid.push(m), put.add(m);
+    for (const m of relaid) {
+      if (open && open.id === m.id) continue;
       const e = this.shelf.all.get(m.id);
-      if (e) {
+      if (e && e.look !== m.look) {
         e.look = m.look;
         if (e.coverState !== 'none') this.shelf.releaseCover(e);
       }
-      if (!(open && open.id === m.id)) await this.lay(m);
+      await this.lay(m);
     }
     if (put.size) await store.putBooks([...put]);
     for (const m of gone) await store.deleteBook(m.id);

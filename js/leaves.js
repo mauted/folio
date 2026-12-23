@@ -6,7 +6,7 @@
 //   1  every page is inside, the first too (a stamped cover; or you have written on page 1: that stays within reach)
 //   3  page 2 is the cover's own back, pasted down inside the front board, and the leaves begin with page 3: so it is in
 //      scanned books, and wherever the odd numbers in print stand on the PDF's odd pages
-//   2  the leaves begin with page 2: a cover was put before a typeset book, whose odd pages are the PDF's even ones
+//   (2 is never used: the PDF's odd pages always lie on the right, whatever the numbers printed on them)
 // What was found out about a book is kept (meta.cut), so a cover can go in and out again.
 //
 // Places in a book (meta.spread, bookmarks, flagNames) say how many leaves lie on the left; when the pages move to other
@@ -40,7 +40,8 @@ export const readTo = (meta) => (meta.spread ? pageOf(fromOf(meta), meta.pages |
 /** What `from` should be, by the cover it has. */
 export function fromFor(meta) {
   if (!meta.look || meta.look.coverMode !== 'image' || !(meta.pages > 1)) return 1;
-  return Math.min(meta.pages, meta.cut || 3); // (as pages have always faced each other, until more is known)
+  // odd pages always on the right: behind a cover the leaves begin with page 3, page 2 on the left (never with page 2)
+  return meta.cut === 1 ? 1 : Math.min(meta.pages, 3);
 }
 
 /** The place s, counted for leaves that begin with page `to` instead of `from`: where the same even page is open. */
