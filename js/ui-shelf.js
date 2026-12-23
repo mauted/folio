@@ -13,7 +13,6 @@ export class ShelfUI {
     $('add-folder-btn').addEventListener('click', folder);
     $('empty-add').addEventListener('click', files);
     $('empty-folder').addEventListener('click', folder);
-    $('add-server').addEventListener('click', () => (this.toggleAddMenu(false), app.syncServerLibrary()));
 
     $('sort-btn').addEventListener('click', () => this.toggleArrangePop());
     const menu = (box, list, attr) =>
@@ -33,11 +32,6 @@ export class ShelfUI {
       app.setArrangement(b.dataset.order === app.sort ? { reverse: !app.reverse } : { order: b.dataset.order, reverse: false });
       this.syncArrangePop();
     });
-  }
-
-  /** Is there a library on the server Folio comes from? (then the + menu can bring in what is new in it) */
-  setServerLibrary(on) {
-    $('add-server').hidden = !on;
   }
 
   toggleAddMenu(force) {

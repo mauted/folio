@@ -205,7 +205,7 @@ export class Reader {
       this.heavy = true;
       this.prefetchSpread(this.sTarget, 0); // (those there are, already)
     });
-    Promise.all([store.getFile(this.meta.id), known])
+    Promise.all([app.bookFile(this.meta), known])
       .then(([blob]) => {
         if (!blob) throw new Error('The PDF file for this book is missing.');
         return blob.arrayBuffer();

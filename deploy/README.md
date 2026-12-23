@@ -1,42 +1,41 @@
 # Folio on the homelab
 
-Folio is a static app, so the server only hands out files: the app at `/`, and at `/library/` the folders it reads
-books from, listed as JSON (nginx `autoindex_format json`). Here those are two folders mounted read-only where they
-already are:
+One small service, `library.py`, serves the app and its library:
 
-- `library/Zotero/` — Zotero's `storage` folder (one folder per attachment; Folio passes over those key folders), so
-  every PDF attached in Zotero lands on a **Zotero** shelf.
-- `library/GoodNotes/` — the folder GoodNotes backs up its notebooks to as PDFs; a **GoodNotes** shelf, with
-  GoodNotes' own folders as sections.
+- **Shelves, read in place:** Zotero's WebDAV store (`<KEY>.zip`, the PDF inside each zip is the book, named from
+  Zotero's `Author - Year - Title.pdf`) and GoodNotes' backup folder (its folders are sections). Both are mounted
+  read-only; nothing is copied.
+- **An index that loads at once:** `/library/index.json` lists every book with its pages and page shape, kept in
+  memory and in a cache, and brought up to date in the background (a file is read again only when it changes).
+- **A book's PDF only when it's opened:** `/library/books/<id>.pdf`. The browser keeps the books you have opened,
+  nothing else; a book that changed on the server (a notebook written in) is fetched again next time.
+- **Where you are, on every device:** your page and bookmarks in each book, and your ink, are kept by the service
+  (one small JSON file per book in the state folder). Folio sends them as you read and picks them up when it opens or
+  comes back to the front; the latest wins.
 
-When Folio opens it lists the library, brings in what is new, and renews any file that changed there (a notebook
-written in since), keeping its place, bookmarks and marks. Nothing is copied or written on the server.
+Books you add from the device itself (PDFs, folders) stay on that device only.
 
-Reach it over Tailscale only: the container listens on 127.0.0.1, and `tailscale serve` puts HTTPS in front (the
-service worker and home-screen app need a secure origin on iPhone and iPad).
+## Run it
 
-## Set up
+From `deploy/` in a checkout (the app is served from that same checkout), with `.env` next to `compose.yaml`:
 
-1. Clone this repo where the homelab keeps app checkouts.
-2. Next to `compose.yaml`, write `.env`:
+```
+ZOTERO_DIR=/path/to/zotero-webdav/zotero
+GOODNOTES_DIR=/path/to/GoodNotes backup folder
+FOLIO_STATE_DIR=/path/to/folio-state   # writable; keep it (reading positions and ink)
+FOLIO_PORT=8100                         # bound to 127.0.0.1 only
+FOLIO_UID=1000                          # a user that can read both folders and write the state folder
+FOLIO_GID=1000
+```
 
-   ```
-   FOLIO_APP=/path/to/folio              # this checkout
-   ZOTERO_STORAGE=/path/to/Zotero/storage
-   GOODNOTES_DIR=/path/to/GoodNotes backup folder
-   FOLIO_PORT=8095                       # any free port; bound to 127.0.0.1
-   ```
+```
+docker compose up -d --build
+curl -s http://127.0.0.1:8100/library/index.json | head -c 300
+tailscale serve --bg --https=8443 http://127.0.0.1:8100
+```
 
-   (or copy `compose.yaml` and `nginx.conf` into the homelab repo's own layout).
-3. `docker compose up -d`, then check: `curl -sI http://127.0.0.1:8095/vendor/pdfjs/pdf.worker.min.mjs` says
-   `application/javascript`, and `curl -s http://127.0.0.1:8095/library/` lists `Zotero` and `GoodNotes`.
-4. HTTPS on the tailnet only, on a port of its own so other `tailscale serve` entries stay as they are:
+Open `https://<machine>.<tailnet>.ts.net:8443/`, and on a phone Share → Add to Home Screen. HTTPS comes only from
+`tailscale serve`, so it is reachable over the tailnet alone. Never `funnel`.
 
-   ```
-   tailscale serve --bg --https=8443 http://127.0.0.1:8095
-   ```
-
-   Open `https://<machine>.<tailnet>.ts.net:8443/` on the phone, then Share → Add to Home Screen. Never `funnel`.
-5. Updating the app later: `git pull` in the checkout.
-
-Any other folder of PDFs can join the same way: mount it read-only at `/srv/library/<Shelf name>`.
+Updating: `git pull`, then `docker compose up -d --build` if `deploy/` changed (the app itself is read from the
+checkout, so a pull is enough for it).

@@ -214,7 +214,7 @@ export class Pages {
     this.hiring = true;
     const { visit } = this;
     try {
-      const blob = await store.getFile(this.meta.id);
+      const blob = await store.fetchFile(this.meta);
       const doc = await openPdf(await blob.arrayBuffer());
       if (this.visit !== visit) return doc.destroy();
       this.docs.push(doc);

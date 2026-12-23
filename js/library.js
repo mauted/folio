@@ -7,8 +7,6 @@ import { strokePolygons, strokeLook } from './ink.js';
 import { fromFor } from './leaves.js';
 import * as store from './store.js';
 import { coverCut } from './text.js';
-import { drop as dropPages } from './pagestore.js';
-import { drop as dropText } from './textstore.js';
 
 function newId() {
   return 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -19,11 +17,10 @@ function newId() {
  *   shelf, shelfName  put the new books on one of your shelves
  *   sectionFor(file)  their section on it (a folder's subfolder), or null
  *   onAdded(meta)     after each book is stored
- *   extraFor(file)    fields that overrule what the PDF says of itself (a title and author from elsewhere), or null
  * @returns {Promise<{added: object[], skipped: string[], failed: string[], known: {meta, file}[]}>}
  *   known: files that were already in the library, with the book they are
  */
-export async function importFiles(files, existing, onProgress, { shelf = null, shelfName = null, order = null, sectionFor = null, onAdded = null, extraFor = null } = {}) {
+export async function importFiles(files, existing, onProgress, { shelf = null, shelfName = null, order = null, sectionFor = null, onAdded = null } = {}) {
   const added = [];
   const skipped = [];
   const failed = [];
@@ -78,7 +75,6 @@ export async function importFiles(files, existing, onProgress, { shelf = null, s
         shelfName,
         section: (shelf && sectionFor && sectionFor(file)) || null,
         ...(order != null ? { order: order + i } : {}),
-        ...((extraFor && extraFor(file)) || {}),
       };
       if (look.coverMode === 'image') meta.cut = await coverCut(doc).catch(() => undefined);
       if (fromFor(meta) > 1) meta.from = fromFor(meta);
@@ -94,42 +90,6 @@ export async function importFiles(files, existing, onProgress, { shelf = null, s
     }
   }
   return { added, skipped, failed, known: already };
-}
-
-/**
- * A newer copy of a book already in the library (a notebook written in since): its pages, size and cover change; its
- * id, look, bookmarks, place and your marks stay. `patch`: fields to set as well (where it came from, when).
- */
-export async function refreshFile(meta, file, patch = {}) {
-  let doc = null;
-  try {
-    const buf = await file.arrayBuffer();
-    doc = await openPdf(buf);
-    const m = await readMeta(doc, file.name);
-    const outline = await readOutline(doc);
-    const coverW = 1024;
-    const cover = await renderPageToCanvas(doc, 1, coverW, Math.round(coverW / m.coverAspect));
-    const coverBlob = await canvasToBlob(cover, 'image/jpeg', 0.86);
-    cover.width = cover.height = 1;
-    Object.assign(meta, {
-      pages: m.pages,
-      aspect: m.aspect,
-      pageW: m.pageW,
-      pageH: m.pageH,
-      size: file.size,
-      outline: outline.slice(0, 400),
-      fingerprint: `${(doc.fingerprints && doc.fingerprints[0]) || ''}:${file.size}`,
-      spread: Math.min(meta.spread || 0, m.pages),
-      ...patch,
-    });
-    if (meta.look && meta.look.coverMode === 'image') meta.cut = await coverCut(doc).catch(() => undefined);
-    await dropPages(meta.id);
-    await dropText(meta.id);
-    await store.addBook(meta, new Blob([buf], { type: 'application/pdf' }), coverBlob);
-    return true;
-  } finally {
-    if (doc) doc.destroy();
-  }
 }
 
 // ------------------------------------------------------------------ folders
@@ -230,7 +190,7 @@ function boxToPdf(u, v, page, boxAspect) {
 
 export async function exportAnnotated(meta) {
   const { PDFDocument, rgb, BlendMode } = await import('../vendor/pdf-lib/pdf-lib.esm.min.js');
-  const blob = await store.getFile(meta.id);
+  const blob = await store.fetchFile(meta);
   if (!blob) throw new Error('The PDF file is missing.');
   const bytes = await blob.arrayBuffer();
   const marks = await store.getMarks(meta.id);

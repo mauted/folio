@@ -5,10 +5,14 @@
 //            shelf?, shelfName? (one of your shelves), order? (your own order) }
 //   files  { id, blob }                 — the original PDF
 //   covers { id, blob }                 — JPEG of page 1, rendered once at import
-//   marks  { key:"<id>|<page>", bookId, page, strokes[] }
+//   marks  { key:"<id>|<page>", bookId, page, strokes[], t (when written, ms) }
+//
+// A book from the library on the server (remote.js) has no file here until it is first opened, and where you are in
+// it and its ink go to the server as well, so that another device picks up there.
 
 import { drop } from './pagestore.js';
 import { drop as dropText } from './textstore.js';
+import * as remote from './remote.js';
 
 const DB_NAME = 'folio-library';
 const DB_VERSION = 1;
@@ -75,7 +79,27 @@ export function listBooks() {
 // (`commit`: written even if the app is closed the next moment)
 const commit = (t) => t.commit && t.commit();
 
+// what the server last heard of where you are in each of its books (so that only a change is sent, as of now)
+// A library book's `readOf` is where you were at `readAt` (ms): a change moves both, and goes to the server once main.js
+// has met the server's view of the book (heard), so that nothing stale overwrites what another device sent meanwhile.
+const told = new Map();
+export const readingOf = (b) => `${b.spread || 0}|${(b.bookmarks || []).join(',')}`;
+export function heard(id, reading) {
+  told.set(id, readingOf(reading));
+}
+
 export function putBook(book) {
+  if (remote.isRemote(book.id)) {
+    const now = readingOf(book);
+    if (book.readOf !== now) {
+      if (book.readOf != null) book.readAt = Date.now();
+      book.readOf = now;
+    }
+    if (told.has(book.id) && told.get(book.id) !== now) {
+      told.set(book.id, now);
+      remote.sendReading(book.id, { spread: book.spread, bookmarks: book.bookmarks, t: book.readAt });
+    }
+  }
   return tx(['books'], 'readwrite', (t) => {
     t.objectStore('books').put(book);
     commit(t);
@@ -99,8 +123,35 @@ export async function addBook(book, fileBlob, coverBlob) {
   });
 }
 
+/** The book's PDF if it is on this device. */
 export function getFile(id) {
   return tx(['files'], 'readonly', (t) => reqP(t.objectStore('files').get(id))).then((r) => r && r.blob);
+}
+
+export function hasFile(id) {
+  return tx(['files'], 'readonly', (t) => reqP(t.objectStore('files').count(id))).then((n) => n > 0);
+}
+
+/** The book's PDF, fetched from the library (and kept) the first time it is wanted. */
+export async function fetchFile(meta, onProgress) {
+  const kept = await getFile(meta.id);
+  if (kept || !remote.isRemote(meta.id)) return kept;
+  const blob = await remote.fetchBook(meta.id, onProgress);
+  await tx(['files'], 'readwrite', (t) => {
+    t.objectStore('files').put({ id: meta.id, blob });
+    commit(t);
+  });
+  return blob;
+}
+
+/** A library book changed on the server: its old file and the pages drawn from it go (your marks stay). */
+export async function dropFile(id) {
+  drop(id);
+  dropText(id);
+  await tx(['files', 'covers'], 'readwrite', (t) => {
+    t.objectStore('files').delete(id);
+    t.objectStore('covers').delete(id);
+  });
 }
 
 export function getCover(id) {
@@ -123,22 +174,52 @@ export async function deleteBook(id) {
 }
 
 export async function getMarks(bookId) {
-  const rows = await tx(['marks'], 'readonly', (t) =>
+  let rows = await tx(['marks'], 'readonly', (t) =>
     reqP(t.objectStore('marks').index('bookId').getAll(IDBKeyRange.only(bookId))),
   );
+  if (remote.isRemote(bookId)) rows = await meetMarks(bookId, rows);
   const map = new Map();
   for (const r of rows) if (r.strokes && r.strokes.length) map.set(r.page, r.strokes);
   return map;
 }
 
-export function putMarks(bookId, page, strokes) {
+export function putMarks(bookId, page, strokes, when = Date.now()) {
   const key = `${bookId}|${page}`;
+  if (remote.isRemote(bookId)) remote.sendMarks(bookId, page, strokes || [], when);
   return tx(['marks'], 'readwrite', (t) => {
     const s = t.objectStore('marks');
-    if (!strokes || !strokes.length) s.delete(key);
-    else s.put({ key, bookId, page, strokes });
+    if (!strokes || !strokes.length) s.delete(key); // (the server keeps the wiping, with its time)
+    else s.put({ key, bookId, page, strokes, t: when });
     commit(t);
   });
+}
+
+/** A library book's ink here and on the server: the later of each page wins, on both sides. */
+async function meetMarks(bookId, rows) {
+  let theirs;
+  try {
+    theirs = await Promise.race([remote.marks(bookId), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 3000))]);
+  } catch {
+    return rows; // (offline: what is here)
+  }
+  const mine = new Map(rows.map((r) => [r.page, r]));
+  const take = [];
+  for (const [page, m] of theirs) {
+    const r = mine.get(page);
+    const empty = !(m.strokes && m.strokes.length);
+    if (r ? (r.t || 0) < m.t : !empty) take.push({ key: `${bookId}|${page}`, bookId, page, strokes: m.strokes || [], t: m.t });
+  }
+  for (const r of rows) {
+    const m = theirs.get(r.page);
+    if (!m || m.t < (r.t || 0)) remote.sendMarks(bookId, r.page, r.strokes || [], r.t || Date.now());
+  }
+  if (!take.length) return rows;
+  await tx(['marks'], 'readwrite', (t) => {
+    const s = t.objectStore('marks');
+    for (const r of take) r.strokes.length ? s.put(r) : s.delete(r.key);
+  });
+  for (const r of take) r.strokes.length ? mine.set(r.page, r) : mine.delete(r.page);
+  return [...mine.values()];
 }
 
 /** How many pages of each book carry marks: Map(bookId → count). Keys only, so it stays cheap. */

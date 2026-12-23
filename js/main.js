@@ -15,8 +15,9 @@ import { UI } from './ui.js';
 import { Loupe } from './loupe.js';
 import * as store from './store.js';
 import { makeBackup, openBackup, restoreBackup } from './backup.js';
-import { importFiles, refreshFile, exportAnnotated, folderShelves, filesFromDrop } from './library.js';
-import { listServerLibrary, fetchServerFile, placeOf, takenPaths, markTaken } from './serverlib.js';
+import { importFiles, exportAnnotated, folderShelves, filesFromDrop } from './library.js';
+import * as remote from './remote.js';
+import { chooseLook } from './textures.js';
 import { fromFor, fromOf, relay } from './leaves.js';
 import { openPdf, samplePages, TONE_V } from './pdfdoc.js';
 import { coverCut } from './text.js';
@@ -138,7 +139,7 @@ class App {
     this.ui.syncLight(this.lighting);
     store.persist();
     requestAnimationFrame((t) => this.frame(t));
-    setTimeout(() => this.syncServerLibrary({ quiet: true }), 2500); // what is new in the library on the server
+    this.syncLibrary(); // the library on the server, if Folio comes from one
     setTimeout(() => this.reader.warm(), 1500); // the open book's parts and shaders, before the first one opens
   }
 
@@ -802,6 +803,7 @@ class App {
       this.reader.close();
       return;
     }
+    remote.putAway([meta.id].filter(remote.isRemote)); // (a library book doesn't come back by itself)
     await store.deleteBook(meta.id);
     const row = this.shelf.entries;
     const idx = this.shelf.selected;
@@ -818,6 +820,7 @@ class App {
       this.reader.close();
       return;
     }
+    remote.putAway(metas.map((m) => m.id).filter(remote.isRemote));
     for (const m of metas) await store.deleteBook(m.id);
     const cur = this.currentMeta();
     await this.loadLibrary(cur && !ids.has(cur.id) ? cur.id : null);
@@ -1089,123 +1092,121 @@ class App {
   }
 
   /**
-   * Bring in what is new in the library on the server Folio comes from (serverlib.js): one book at a time, each onto
-   * the shelf named for its folder. A path brought in once is not brought in again, even if you put the book away.
-   * quiet: said only when something came (the check when Folio opens).
+   * The library on the server Folio comes from (remote.js): its books stand on their shelves straight away, each one's
+   * PDF fetched the first time it is opened. Where you are in each comes from whichever device read last. Run when
+   * Folio opens and whenever it comes back to the front.
    */
-  syncServerLibrary({ quiet = false } = {}) {
-    if (this.syncing) return this.syncing;
-    this.syncing = (async () => {
-      const list = await listServerLibrary();
-      this.ui.setServerLibrary(!!list);
-      if (!list) {
-        if (!quiet) this.ui.toast('Your library can’t be reached from here', 3200);
-        return;
-      }
-      const taken = takenPaths();
-      const here = new Map(this.metas.filter((m) => m.serverPath).map((m) => [m.serverPath, m]));
-      for (const p of here.keys()) taken.add(p);
-      const fresh = list.filter((f) => !taken.has(f.path));
-      // written in since (a notebook): a newer copy, unless it is open just now
-      const open = this.reader.isOpen && this.currentMeta();
-      const newer = list.filter((f) => {
-        const m = here.get(f.path);
-        return m && (m.serverSize !== f.size || m.serverTime !== f.mtime) && !(open && open.id === m.id);
-      });
-      if (!fresh.length && !newer.length) {
-        if (!quiet) this.ui.toast('Nothing new in your library', 2200);
-        return;
-      }
-      await this.queueImport(fresh.length + newer.length, () => this.takeServerFiles(fresh, newer.map((f) => [f, here.get(f.path)])));
-    })().finally(() => (this.syncing = null));
+  syncLibrary() {
+    if (!this.syncing)
+      this.syncing = this.meetLibrary()
+        .catch((err) => console.error('library', err))
+        .finally(() => (this.syncing = null));
     return this.syncing;
   }
 
-  /** (in its turn, like any other import) */
-  async takeServerFiles(fresh, newer = []) {
-    if (this.group !== 'shelves') {
+  async meetLibrary() {
+    const [list, reads] = await Promise.all([remote.listing(), remote.readings()]);
+    if (!list) return;
+    const away = remote.awayIds();
+    const have = new Map(this.metas.filter((m) => remote.isRemote(m.id)).map((m) => [m.id, m]));
+    const open = this.reader.isOpen ? this.reader.meta : null;
+    const put = new Set();
+    const renewed = [];
+    const shelfNamed = (name) => {
+      let s = this.shelves.find((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (!s) {
+        s = { id: newShelfId(), name };
+        this.shelves.push(s);
+        saveShelves(this.shelves);
+      }
+      return s;
+    };
+    const now = Date.now();
+    list.books.forEach((b, i) => {
+      if (away.has(b.id) || !(b.pages > 0) || !(b.w > 0 && b.h > 0)) return;
+      let m = have.get(b.id);
+      have.delete(b.id);
+      if (!m) {
+        const s = shelfNamed(b.shelf || 'Library');
+        m = {
+          id: b.id,
+          title: b.title || b.file,
+          author: b.author || '',
+          pages: b.pages,
+          aspect: b.w / b.h,
+          pageW: b.w,
+          pageH: b.h,
+          size: b.size,
+          fileName: b.file,
+          addedAt: now + i,
+          openedAt: 0,
+          spread: 0,
+          bookmarks: [],
+          outline: [],
+          look: chooseLook(b.id, b.title || b.file, null),
+          shelf: s.id,
+          shelfName: s.name,
+          section: b.section || null,
+          readAt: 0,
+          readOf: '0|',
+          remote: { rev: b.rev, title: b.title, author: b.author },
+        };
+        put.add(m);
+      } else if (m.remote.rev !== b.rev || m.remote.title !== b.title || m.remote.author !== b.author) {
+        if (m.remote.rev !== b.rev && !(open && open.id === m.id)) {
+          Object.assign(m, { pages: b.pages, aspect: b.w / b.h, pageW: b.w, pageH: b.h, size: b.size, spread: Math.min(m.spread || 0, b.pages) });
+          renewed.push(m);
+        }
+        if (m.title === m.remote.title) m.title = b.title || b.file; // (a title you gave it yourself stays)
+        if (m.author === m.remote.author) m.author = b.author || '';
+        m.remote = { rev: renewed.includes(m) || m.remote.rev === b.rev ? b.rev : m.remote.rev, title: b.title, author: b.author };
+        put.add(m);
+      }
+      // where you are: the latest, here or there
+      const r = reads && reads[b.id];
+      const theirs = r ? r.t : 0;
+      if (theirs > (m.readAt || 0) && !(open && open.id === m.id)) {
+        m.spread = Math.max(0, Math.min(r.spread || 0, m.pages));
+        m.bookmarks = (r.bookmarks || []).filter((x) => x <= m.pages);
+        m.readAt = theirs;
+        m.readOf = store.readingOf(m);
+        put.add(m);
+        store.heard(m.id, m);
+      } else if ((m.readAt || 0) > theirs) {
+        store.heard(m.id, m);
+        remote.sendReading(m.id, { spread: m.spread, bookmarks: m.bookmarks, t: m.readAt });
+      } else store.heard(m.id, m);
+    });
+    // gone from the server: a book never opened here goes too; one you read here stays
+    const gone = [];
+    for (const m of have.values()) if (!(await store.hasFile(m.id))) gone.push(m);
+    for (const m of renewed) await store.dropFile(m.id);
+    if (put.size) await store.putBooks([...put]);
+    for (const m of gone) await store.deleteBook(m.id);
+    const added = [...put].filter((m) => !this.metas.includes(m)).length;
+    if (!put.size && !gone.length) return;
+    this.metas = await store.listBooks();
+    for (const m of renewed) {
+      const e = this.shelf.all.get(m.id);
+      if (e) e.stale = true; // (a new model for it when the shelf next stands)
+    }
+    if (added && this.group !== 'shelves') {
       this.group = 'shelves';
       setPref('group', this.group);
       this.ui.setSortLabel(this.arrangeLabel());
     }
-    const reading = this.reader.isOpen;
-    const t = { added: 0, skipped: 0, failed: [] };
-    let lastId = null;
-    for (let i = 0; i < fresh.length; i++) {
-      const entry = fresh[i];
-      const name = entry.title || entry.path.split('/').pop();
-      this.ui.toast(name, 60000, (i + 0.5) / fresh.length);
-      let file;
-      try {
-        file = await fetchServerFile(entry);
-      } catch (err) {
-        console.error('library', entry.path, err);
-        t.failed.push(entry.path.split('/').pop());
-        continue; // (tried again next time)
-      }
-      const place = placeOf(entry.path);
-      let s = null;
-      if (place.shelf) {
-        const sname = place.shelf.trim().slice(0, 40) || 'Library';
-        s = this.shelves.find((x) => x.name.toLowerCase() === sname.toLowerCase());
-        if (!s) {
-          s = { id: newShelfId(), name: sname };
-          this.shelves.push(s);
-          saveShelves(this.shelves);
-        }
-      }
-      const extra = { serverPath: entry.path, serverSize: entry.size, serverTime: entry.mtime };
-      if (entry.title) extra.title = entry.title;
-      if (entry.author) extra.author = entry.author;
-      const res = await importFiles([file], this.metas, null, {
-        shelf: s ? s.id : null,
-        shelfName: s ? s.name : null,
-        order: this.sort === 'manual' ? Math.max(0, ...this.metas.map((m) => m.order || 0)) + 1024 : null,
-        sectionFor: () => place.section,
-        extraFor: () => extra,
-        onAdded: (m) => {
-          this.metas.push(m);
-          lastId = m.id;
-          this.importTick(m.id);
-        },
-      });
-      t.added += res.added.length;
-      t.skipped += res.skipped.length;
-      t.failed.push(...res.failed);
-      if (!res.failed.length) markTaken([entry.path]);
-    }
-    let renewed = 0;
-    for (let i = 0; i < newer.length; i++) {
-      const [entry, meta] = newer[i];
-      this.ui.toast(meta.title, 60000, (i + 0.5) / newer.length);
-      try {
-        const file = await fetchServerFile(entry);
-        const patch = { serverSize: entry.size, serverTime: entry.mtime };
-        if (entry.title) patch.title = entry.title;
-        if (entry.author) patch.author = entry.author;
-        await refreshFile(meta, file, patch);
-        renewed++;
-        lastId = lastId || meta.id;
-      } catch (err) {
-        console.error('library', entry.path, err);
-        t.failed.push(entry.path.split('/').pop());
-      }
-    }
-    const said = [];
-    if (t.added) said.push(`${t.added} from your library`);
-    if (renewed) said.push(`${renewed} brought up to date`);
-    this.importDone({ skipped: t.skipped, failed: t.failed, said }, 4200);
-    clearTimeout(this.importT);
-    this.importT = 0;
-    if (!t.added && !renewed) return;
-    if (renewed) this.metas = await store.listBooks();
-    // (a renewed book gets a new model when the shelf is next stood: its cover and pages may have changed)
-    for (const [, meta] of newer) {
-      const e = this.shelf.all.get(meta.id);
-      if (e) e.stale = true;
-    }
-    if (reading) this.libraryDirty = true;
-    else await this.loadLibrary(lastId || (this.currentMeta() && this.currentMeta().id));
+    if (this.reader.isOpen) this.libraryDirty = true;
+    else await this.loadLibrary(this.currentMeta() && this.currentMeta().id);
+    if (added) this.ui.toast(`${added} book${added === 1 ? '' : 's'} from your library`, 3200);
+  }
+
+  /** A book's PDF, from this device or (the first time) from the library, saying how far it has come. */
+  bookFile(meta) {
+    let said = false;
+    return store.fetchFile(meta, (f) => {
+      said = true;
+      this.ui.toast('Fetching from your library', 60000, f);
+    }).finally(() => said && this.ui.hideToast());
   }
 
   toggleMagnifier() {
@@ -1255,12 +1256,15 @@ class App {
     // is Ctrl (⌘) really held? a pinch on a touchpad only says so (see wheelZoom)
     for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => (this.ctrlDown = e.ctrlKey || e.metaKey), true);
     window.addEventListener('blur', () => (this.ctrlDown = false));
-    window.addEventListener('pagehide', () => this.saveNow());
+    window.addEventListener('pagehide', () => (this.saveNow(), remote.flush()));
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) this.saveNow();
-      else {
+      if (document.hidden) {
+        this.saveNow();
+        remote.flush();
+      } else {
         this.lastT = performance.now() / 1000;
         this.invalidate();
+        this.syncLibrary(); // (another device may have read on meanwhile)
       }
     });
 

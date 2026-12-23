@@ -1,14 +1,25 @@
-# Folio on the homelab, reading the Zotero storage and GoodNotes backup folders where they are (read-only).
-# Paths come from .env next to this file (see README.md).
+# Folio on the homelab: the app and its library, from one small service (library.py).
+# Run from this folder with a .env next to it (see README.md).
 services:
   folio:
-    image: nginx:1.27-alpine
+    build: .
+    image: folio-library:local
     container_name: folio
     restart: unless-stopped
+    user: "${FOLIO_UID:-1000}:${FOLIO_GID:-1000}"
     ports:
-      - "127.0.0.1:${FOLIO_PORT:-8095}:8080"   # never 0.0.0.0: reached through `tailscale serve` only
+      - "127.0.0.1:${FOLIO_PORT:-8100}:8080"   # never 0.0.0.0: reached through `tailscale serve` only
+    environment:
+      FOLIO_APP: /srv/folio
+      FOLIO_ZOTERO: /shelves/zotero
+      FOLIO_GOODNOTES: /shelves/goodnotes
+      FOLIO_CACHE: /cache
+      FOLIO_STATE: /state
     volumes:
-      - ${FOLIO_APP}:/srv/folio:ro
-      - ${ZOTERO_STORAGE}:/srv/library/Zotero:ro
-      - ${GOODNOTES_DIR}:/srv/library/GoodNotes:ro
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ..:/srv/folio:ro                          # the app: this checkout
+      - ${ZOTERO_DIR}:/shelves/zotero:ro          # Zotero's WebDAV store (<KEY>.zip)
+      - ${GOODNOTES_DIR}:/shelves/goodnotes:ro    # GoodNotes' backup folder
+      - ${FOLIO_STATE_DIR:-./state}:/state        # where you are in each book, and your ink (keep it)
+      - cache:/cache                              # the index, rebuilt if lost
+volumes:
+  cache:
