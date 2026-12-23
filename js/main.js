@@ -1180,6 +1180,11 @@ class App {
     // gone from the server: a book never opened here goes too; one you read here stays
     const gone = [];
     for (const m of have.values()) if (!(await store.hasFile(m.id))) gone.push(m);
+    // copies the first version of this library made on the device (Dec 2026), now on the shelves as library books
+    gone.push(...this.metas.filter((m) => m.serverPath && !(open && open.id === m.id)));
+    try {
+      localStorage.removeItem('folio-server-taken');
+    } catch {}
     for (const m of renewed) await store.dropFile(m.id);
     if (put.size) await store.putBooks([...put]);
     for (const m of gone) await store.deleteBook(m.id);
