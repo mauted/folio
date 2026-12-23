@@ -52,6 +52,10 @@ jobs:
             echo "$left books still to read"; sleep 10
           done
           curl -fsS http://127.0.0.1:8100/library/index.json > /tmp/folio-index.json
+          cd ~/code/folio/deploy
+          zdir=$(grep -m1 '^ZOTERO_DIR=' .env | cut -d= -f2-)
+          echo "::notice title=zotero folder::$(ls "$zdir" | grep -ci '\.zip$') zips; unreadable in log: $(docker compose logs --no-log-prefix folio 2>&1 | grep -c 'cannot read'); collections key set: $(grep -c '^ZOTERO_API_KEY=.' .env)"
+          docker compose ps --format '{{.Status}}'
           python3 - <<'PY'
           import json, collections, subprocess
           books = json.load(open('/tmp/folio-index.json'))['books']
@@ -66,6 +70,9 @@ jobs:
                   print(f'::notice title=cover {shelf}::{r.stdout or r.stderr.strip()}')
                   if r.returncode or 'image/jpeg' not in r.stdout:
                       bad.append(shelf)
+          papers = {b['id'].split('.')[0] for b in books if b['shelf'] == 'Zotero'}
+          sections = {b['section'] for b in books if b['shelf'] == 'Zotero'}
+          print(f'::notice title=zotero::{len(papers)} papers in {len(sections)} sections, {sum(1 for b in books if b["shelf"] == "Zotero")} entries')
           missing = sum(n for (s, c), n in cuts.items() if c == 'missing')
           if missing or bad:
               raise SystemExit(f'{missing} books without a cut; covers failed on {sorted(set(bad))}')
