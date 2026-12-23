@@ -64,6 +64,7 @@ jobs:
           print('::notice title=blank pages::' + f"{sum(1 for b in papers.values() if b.get('gaps'))} books with blanks further in, {sum(len(b.get('gaps') or []) for b in papers.values())} in all, {max((len(b.get('gaps') or []) for b in papers.values()), default=0)} at most in one")
           # shelf sizes without their names (topic names are his)
           shelves = collections.Counter(b['shelf'] for b in books)
+          print('::notice title=most blanks::' + ' '.join(str(n) for n in sorted((len(b.get('gaps') or []) for b in papers.values()), reverse=True)[:8]) + f"; still unread {sum(1 for b in papers.values() if 'gaps' not in b)}")
           print(f'::notice title=shelves::{len(shelves)} shelves, {len(books)} books; sizes ' + ' '.join(str(n) for n in sorted(shelves.values(), reverse=True)))
           # one book asked about, found by the hashes of two words of its title and author
           want = {'7a2f85497548f3db88542025e6f75908b8716c12', 'cf876fe77d3fe13835a49cec7296665552b9d224'}
